@@ -40,10 +40,11 @@ from services.bug_report import (
     build_report_id,
     build_report_text,
     build_whatsapp_report_url,
+    clear_saved_reports,
     list_saved_reports,
     save_report,
 )
-from services.js_bridge import build_auto_login_script
+from services.js_bridge import build_auto_login_script, is_portal_url
 from views.dashboard import build_dashboard_view, build_earnings_dialog
 from views.lock_screen import build_lock_screen
 from views.report_screen import build_report_view
@@ -272,6 +273,11 @@ def main(page: ft.Page):
             return
         if not state.cached_username or not state.cached_password:
             set_web_status("Sblocco riuscito, ma le credenziali non sono disponibili in memoria.")
+            return
+        # Le credenziali vanno solo nelle pagine del portale, mai in un
+        # sito esterno aperto da un link o da un reindirizzamento.
+        if not is_portal_url(state.last_loaded_url):
+            set_web_status("Pagina esterna al portale: auto-login non iniettato.")
             return
 
         script = build_auto_login_script(
@@ -733,7 +739,8 @@ def main(page: ft.Page):
         text = build_report_text(state.last_report)
         try:
             await page.clipboard.set(text)
-        except Exception:
+        # Copia di comodita': se fallisce, WhatsApp parte comunque.
+        except Exception:  # nosec B110
             pass
         whatsapp_url = build_whatsapp_report_url(BUG_REPORT_WHATSAPP_NUMBER, text)
         if whatsapp_url:
@@ -835,6 +842,9 @@ def main(page: ft.Page):
             await state.timelog_repository.clear_account_data(
                 account_id=account_to_clear,
             )
+            clear_saved_reports(reports_base_dir())
+            state.saved_reports = []
+            state.last_report = {}
         except RuntimeError as exc:
             set_lock_status(str(exc), ft.Colors.RED_700)
             return
@@ -847,7 +857,8 @@ def main(page: ft.Page):
 
         state.credentials_available = False
         state.cached_username = ""
-        state.cached_password = ""
+        # Svuota la password in memoria (non e' una password scritta nel codice).
+        state.cached_password = ""  # nosec B105
         state.account_id = "default"
         state.session_unlocked = False
         state.background_stats_started = False
@@ -924,11 +935,15 @@ def main(page: ft.Page):
             await state.timelog_repository.clear_account_data(
                 account_id=account_to_clear,
             )
+            clear_saved_reports(reports_base_dir())
+            state.saved_reports = []
+            state.last_report = {}
         except Exception as exc:
             set_web_status(f"Logout parziale: pulizia locale non riuscita: {exc}")
         state.credentials_available = False
         state.cached_username = ""
-        state.cached_password = ""
+        # Svuota la password in memoria (non e' una password scritta nel codice).
+        state.cached_password = ""  # nosec B105
         state.account_id = "default"
         state.session_unlocked = False
         state.background_stats_started = False

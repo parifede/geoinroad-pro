@@ -2,6 +2,17 @@
 
 > **App non ufficiale, non affiliata a Geoin ROAD né all'azienda. Ognuno usa le proprie credenziali, e i dati restano solo sul proprio telefono.**
 
+## Come si presenta
+
+<p>
+  <img src="docs/screenshots/accesso.png" width="200" alt="Schermata di accesso">
+  <img src="docs/screenshots/statistiche-mese.png" width="200" alt="Statistiche del mese">
+  <img src="docs/screenshots/stima.png" width="200" alt="Stima del mese">
+  <img src="docs/screenshots/stima-cifre.png" width="200" alt="Cifre della stima">
+</p>
+
+*Schermate dell'app con dati di esempio inventati, non di una persona reale.*
+
 ## Per i colleghi: come installarla
 
 ### 1. Scarica l'APK
@@ -132,6 +143,84 @@ condividere il link ai colleghi, che possono scaricarlo e installarlo
 direttamente (serve consentire l'installazione da origini sconosciute).
 Un tag con suffisso, ad esempio `v1.2.0-rc1`, viene pubblicato come
 pre-release di prova.
+
+## Sicurezza e test (versione 1.4)
+
+Prima della versione 1.4 l'app è stata controllata seguendo gli standard
+ufficiali per le app mobili: **OWASP MASVS v2** (lo standard di verifica
+della sicurezza delle app mobili) e **OWASP Mobile Top 10 (2024)** (i dieci
+rischi più comuni). A questi si aggiungono due strumenti automatici molto
+usati: **Bandit** (analisi del codice Python) e **pip-audit** (vulnerabilità
+note nelle librerie).
+
+> La revisione è stata fatta con l'aiuto di un'intelligenza artificiale
+> (Claude), sul codice e con test automatici. È seria, ma **non sostituisce
+> un audit di un professionista certificato**.
+
+### In breve
+
+| Rischio (OWASP Mobile Top 10) | Cosa fa l'app | Esito |
+|---|---|---|
+| M1 Uso improprio delle credenziali | Utente e password stanno solo nel vault cifrato di Android (Keystore), mai in chiaro. Chi aggiorna dalla 1.3 viene spostato in automatico e la vecchia copia viene cancellata. | ✅ |
+| M2 Catena di fornitura | Librerie bloccate a versioni precise; pip-audit: **0 vulnerabilità note**. Nessuna chiave di firma nel repository né nella sua storia. | ✅ |
+| M3 Autenticazione | Con il blocco schermo attivo, all'apertura servono impronta o PIN. Se cambiano le impronte, la chiave si annulla e la password va reinserita. | ✅ |
+| M4 Validazione di input e output | Utente e password entrano nello script del portale con una codifica sicura: virgolette o caratteri strani non possono "uscire" dal testo. Query al database solo con parametri. | ✅ corretto in questa revisione |
+| M5 Comunicazione | L'app scambia dati solo con il portale `geoinroad.dimetior.com`, sempre in HTTPS. | ✅ |
+| M6 Privacy | Nessun server dell'app: i dati restano sul telefono. La segnalazione bug parte solo se la invii tu e non contiene mai la password. | ✅ |
+| M7 Protezione del file APK | Nessuna protezione contro chi modifica l'APK (offuscamento, anti-manomissione). Accettato: app non ufficiale, distribuita solo dalle Releases di questo repository. | ⚠️ accettato |
+| M8 Configurazione | Backup di Android disattivato: credenziali e dati non finiscono nel cloud. Lo script con le credenziali gira **solo** sulle pagine `https://geoinroad.dimetior.com`, mai su siti esterni aperti da un link. | ✅ corretto in questa revisione |
+| M9 Archiviazione dei dati | Al logout si cancellano credenziali, storico, cifre della stima e segnalazioni salvate. | ✅ corretto in questa revisione |
+| M10 Crittografia | Cifratura AES-GCM del sistema Android (Keystore), tramite una libreria diffusa; nessuna crittografia "fatta in casa". | ✅ |
+
+### Problemi trovati e corretti in questa revisione
+
+1. **Credenziali su siti esterni.** Lo script di accesso automatico veniva
+   inserito in qualsiasi pagina aperta nel diario. Se un link portava fuori
+   dal portale, su una pagina con un campo password, le credenziali potevano
+   finirci dentro. Ora lo script gira solo sul portale (doppio controllo:
+   nell'app e nello script).
+2. **Segnalazioni rimaste dopo il logout.** Le segnalazioni bug salvate sul
+   telefono (ore e un estratto della pagina) restavano anche dopo il logout.
+   Ora vengono cancellate.
+3. **Codifica di utente e password.** I valori venivano inseriti nello script
+   uno dopo l'altro: un testo particolare in uno poteva disturbare l'altro.
+   Ora vengono inseriti in un solo passaggio.
+
+### Limiti noti, accettati
+
+- Lo storico delle ore è salvato sul telefono in un database **non cifrato**,
+  nella cartella privata dell'app. Non contiene password, ma ore e tipi di
+  giornata.
+- La segnalazione bug contiene un breve estratto della pagina del portale,
+  dove può comparire il proprio nome.
+- Alcune cose si possono verificare solo su un telefono vero (impronta,
+  aggiornamento, rete assente): si fanno a mano prima di ogni release, con la
+  lista qui sotto.
+
+### Test
+
+- **157 test automatici**, che girano a ogni modifica e prima di ogni build.
+  Coprono credenziali e migrazione, sigle e ore di ogni tipo di giornata,
+  storico, stima, tasto back e controlli di sicurezza. I 3 test "saltati"
+  richiedono la build dell'APK e girano solo lì.
+- **Prove manuali sul telefono** prima della release: aggiornamento senza
+  reinserire la password, impronta all'apertura e annullata, storico completo
+  confrontato col portale, app senza rete (lo storico si ferma e poi
+  riprende senza perdere mesi), stima, tasto back, segnalazione bug, logout.
+
+Per ripetere i controlli automatici:
+
+```bash
+python -m unittest discover -s tests
+```
+
+```bash
+bandit -r main.py app_config.py app_state.py services views
+```
+
+```bash
+pip-audit -r requirements.txt
+```
 
 ## Note
 

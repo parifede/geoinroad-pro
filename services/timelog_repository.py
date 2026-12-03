@@ -389,14 +389,14 @@ class TimelogRepository:
                 # (malattia, ferie, festivo...) gia' salvato. Ogni altro
                 # stato nuovo sostituisce il vecchio, cosi' una nuova
                 # lettura corregge i giorni salvati male.
+                # Nella query entrano solo segnaposti "?": i valori passano
+                # a parte, quindi niente SQL injection.
                 day_placeholders = ",".join("?" for _ in day_statuses)
+                status_query = "SELECT day, status FROM day_states WHERE account_id = ? AND day IN (" + day_placeholders + ")"  # nosec B608
                 existing_statuses = {
                     row[0]: str(row[1] or "")
                     for row in conn.execute(
-                        f"""
-                        SELECT day, status FROM day_states
-                        WHERE account_id = ? AND day IN ({day_placeholders})
-                        """,
+                        status_query,
                         [normalized_account_id, *day_statuses.keys()],
                     ).fetchall()
                 }
@@ -435,16 +435,10 @@ class TimelogRepository:
 
         with self._connect(db_path) as conn:
             if positive_dates:
+                # Solo segnaposti "?" nella query, valori passati a parte.
                 placeholders = ",".join("?" for _ in positive_dates)
-                conn.execute(
-                    f"""
-                    DELETE FROM timelogs
-                    WHERE account_id = ?
-                      AND value > 0
-                      AND work_date IN ({placeholders})
-                    """,
-                    [normalized_account_id, *positive_dates],
-                )
+                delete_query = "DELETE FROM timelogs WHERE account_id = ? AND value > 0 AND work_date IN (" + placeholders + ")"  # nosec B608
+                conn.execute(delete_query, [normalized_account_id, *positive_dates])
             conn.executemany(
                 """
                 INSERT INTO timelogs (

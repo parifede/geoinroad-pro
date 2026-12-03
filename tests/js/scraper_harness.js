@@ -6,8 +6,48 @@ const vm = require("vm");
 
 const source = fs
   .readFileSync(path.join(__dirname, "..", "..", "assets", "auto_login.js"), "utf8")
+  .replace("__PORTAL_HOST__", '"geoinroad.dimetior.com"')
   .replace("__USERNAME__", '"user"')
   .replace("__PASSWORD__", '"secret"');
+
+// Lo stesso script caricato su un sito esterno (link o reindirizzamento)
+// con un modulo di login: non deve toccare nulla.
+function runOffPortal(href) {
+  const touched = [];
+  const fakeInput = (kind) => ({
+    type: kind,
+    set value(v) { touched.push(kind + "=" + v); },
+    get value() { return ""; },
+    getBoundingClientRect: () => ({ width: 100, height: 20 }),
+    dispatchEvent() {},
+    focus() {},
+  });
+  const offWindow = {
+    location: { href, pathname: "/login", origin: "" },
+    getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+  };
+  offWindow.document = {
+    title: "Login",
+    body: { innerText: "Login" },
+    querySelectorAll: (selector) => (/password/.test(selector) ? [fakeInput("password")] : [fakeInput("text")]),
+    querySelector: () => null,
+  };
+  const offContext = vm.createContext({
+    window: offWindow,
+    document: offWindow.document,
+    console: { log: (line) => touched.push("log:" + String(line).slice(0, 40)) },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    Date,
+    setTimeout: (fn) => { try { fn(); } catch (_) {} return 0; },
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {},
+    URL,
+  });
+  vm.runInContext(source, offContext);
+  return { app: !!offWindow.GeoinroadApp, touched };
+}
 
 const RealDate = Date;
 const NOW = new RealDate("2026-10-22T10:00:00").getTime();
@@ -67,6 +107,11 @@ vm.runInContext(source, context);
 const app = window.GeoinroadApp;
 const t = app.internals;
 const results = {};
+results.off_portal = {
+  evil: runOffPortal("https://evil.example/login"),
+  lookalike: runOffPortal("https://geoinroad.dimetior.com.evil.example/login"),
+  plain_http: runOffPortal("http://geoinroad.dimetior.com/login"),
+};
 
 const shiftText = "Federico P.\nDRIVER\nDATA:\nPresente no route (HPI7) 06:25 - 15:15";
 results.shown_date_wins = app

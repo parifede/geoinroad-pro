@@ -96,3 +96,16 @@ def list_saved_reports(base_dir: Path, limit: int = 10) -> list[dict]:
         )
     entries.sort(key=lambda item: item["captured_at"], reverse=True)
     return entries[:limit]
+
+
+def clear_saved_reports(base_dir: Path) -> None:
+    """Cancella le segnalazioni salvate sul telefono (al logout): contengono
+    ore e un estratto della pagina del portale."""
+    target_dir = reports_dir(base_dir)
+    if not target_dir.exists():
+        return
+    for path in target_dir.glob("*.json"):
+        try:
+            path.unlink()
+        except OSError:
+            pass

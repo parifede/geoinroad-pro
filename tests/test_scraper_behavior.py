@@ -95,6 +95,13 @@ class ScraperBehaviorTest(unittest.TestCase):
         self.assertTrue(direct["key_names"])
         self.assertFalse(direct["secret_leaked"])
 
+    def test_script_does_nothing_outside_the_portal(self):
+        # Credenziali mai scritte in un sito esterno, sosia o non https.
+        for case in ("evil", "lookalike", "plain_http"):
+            result = self.results["off_portal"][case]
+            self.assertFalse(result["app"], case)
+            self.assertEqual(result["touched"], [], case)
+
     def test_default_hours_are_counted_once_per_day(self):
         self.assertEqual(self.results["default_rows_per_day"], 1)
 

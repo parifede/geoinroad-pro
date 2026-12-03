@@ -1,4 +1,13 @@
 (function () {
+  // Lo script porta con se' le credenziali: fuori dal portale (link
+  // esterni, reindirizzamenti) non fa nulla, nemmeno compilare moduli.
+  const portalHost = __PORTAL_HOST__;
+  let onPortal = false;
+  try {
+    const here = new URL(String(window.location.href));
+    onPortal = here.protocol === "https:" && here.hostname === portalHost;
+  } catch (_) {}
+  if (!onPortal) return;
   const username = __USERNAME__;
   const password = __PASSWORD__;
   const statusPrefix = "GEOINROAD_APP::STATUS::";
