@@ -18,7 +18,9 @@ FAILURES_TO_GIVE_UP = 3
 # Versione delle regole con cui e' stato scaricato lo storico. Quando le
 # regole cambiano (sigle, ore) lo storico si riscarica una volta da capo.
 # 2: tabella fissa delle sigle, ore per sigla, festivi a 8 ore.
-HISTORY_RULES_VERSION = 2
+# 3: chiamata diretta al portale; i mesi segnati "non disponibili" quando
+#    l'app non riusciva a parlare col portale vanno riscaricati.
+HISTORY_RULES_VERSION = 3
 
 # Un anno intero senza nulla: prima di li' non si lavorava ancora.
 EMPTY_MONTHS_TO_STOP = 12
@@ -84,6 +86,26 @@ def failed_status(previous: str | None) -> str:
     if count >= FAILURES_TO_GIVE_UP:
         return MONTH_UNAVAILABLE
     return f"{_FAILED_PREFIX}{count}"
+
+
+_SYSTEMIC_ERRORS = ("not ready", "HTTP 401", "HTTP 403")
+
+
+def failure_is_month_specific(payload: dict) -> bool:
+    """True solo se il portale ha risposto con un errore per quel mese.
+
+    Nessuna risposta, portale non pronto o accesso negato valgono per tutti
+    i mesi: non sono colpa del mese e non devono farlo saltare.
+    """
+    if not payload:
+        return False
+    debug = payload.get("debug") or {}
+    if debug.get("api_ready") is False:
+        return False
+    errors = [str(error) for error in debug.get("api_errors") or [] if error]
+    if not errors:
+        return False
+    return not any(marker in error for error in errors for marker in _SYSTEMIC_ERRORS)
 
 
 def failure_reason(payload: dict) -> str:
@@ -188,13 +210,15 @@ async def run_history(
             if failures < max_failures:
                 await sleep(retry_seconds)
                 continue
-            # Il mese non arriva neanche in questa apertura: si tiene il
-            # conto; alla terza apertura si salta e si va avanti.
-            status = failed_status(months.get(month))
-            await mark_month(month, status)
-            if status == MONTH_UNAVAILABLE:
-                failures = 0
-                continue
+            # Errore del portale proprio per questo mese: si tiene il conto
+            # e alla terza apertura si salta. Se invece l'app non riesce a
+            # parlare col portale, si aspetta senza contare nulla.
+            if failure_is_month_specific(payload):
+                status = failed_status(months.get(month))
+                await mark_month(month, status)
+                if status == MONTH_UNAVAILABLE:
+                    failures = 0
+                    continue
             set_status(
                 "Storico in pausa: il portale non risponde, riprovo alla "
                 "prossima apertura."

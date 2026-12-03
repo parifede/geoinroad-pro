@@ -10,6 +10,7 @@ from services.history_sync import (
     HISTORY_STOPPED,
     MONTH_UNAVAILABLE,
     failed_status,
+    failure_is_month_specific,
     failure_reason,
     run_history,
     summarize_history,
@@ -63,6 +64,17 @@ class HistoryPlanTest(unittest.TestCase):
             month_bounds("2025-12"), (date(2025, 12, 1), date(2025, 12, 31))
         )
 
+    def test_only_month_errors_count_as_failures(self):
+        self.assertTrue(failure_is_month_specific(_MONTH_ERROR))
+        self.assertFalse(failure_is_month_specific({}))
+        self.assertFalse(failure_is_month_specific({"debug": {"api_ready": False}}))
+        self.assertFalse(failure_is_month_specific(
+            {"debug": {"api_ready": True, "api_errors": ["portal api not ready"]}}
+        ))
+        self.assertFalse(failure_is_month_specific(
+            {"debug": {"api_ready": True, "api_errors": ["calendar api: Error: HTTP 403"]}}
+        ))
+
     def test_failure_counting_and_reasons(self):
         self.assertEqual(failed_status(None), "failed1")
         self.assertEqual(failed_status("failed1"), "failed2")
@@ -97,15 +109,18 @@ class HistoryPlanTest(unittest.TestCase):
 
 
 _COMPLETE = {"sync_range": {"from": "x", "to": "y"}}
+# Il portale ha risposto, ma con un errore per quel mese.
+_MONTH_ERROR = {"debug": {"api_ready": True, "api_errors": ["calendar api: Error: HTTP 500"]}}
 _WORKED = {**_COMPLETE, "rows": [{"value": "8.00", "work_marker": "S"}]}
 
 
 class _FakePortal:
     """Portale finto: mesi lavorati fino a una data, poi vuoti."""
 
-    def __init__(self, first_worked_month: str, failing=()) -> None:
+    def __init__(self, first_worked_month: str, failing=(), failure=_MONTH_ERROR) -> None:
         self.first_worked_month = first_worked_month
         self.failing = list(failing)
+        self.failure = failure
         self.saved = {}
         self.requested = []
         self.statuses = []
@@ -118,7 +133,7 @@ class _FakePortal:
         self.requested.append(month)
         if self.failing and self.failing[0] == month:
             self.failing.pop(0)
-            return {}
+            return self.failure
         return _WORKED if month >= self.first_worked_month else _COMPLETE
 
     async def mark_month(self, month, status):
@@ -221,6 +236,21 @@ class HistoryRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(portal.requested[0], "2026-10")
         self.assertEqual(portal.saved["2026-10"], MONTH_DONE)
 
+    async def test_portal_unreachable_never_marks_months_unavailable(self):
+        # Come nella rc2: l'app non riusciva a parlare col portale. Dopo
+        # tante aperture nessun mese deve risultare "non disponibile".
+        for failure in ({}, {"debug": {"api_ready": False}},
+                        {"debug": {"api_ready": True, "api_errors": ["calendar api: Error: HTTP 401"]}}):
+            portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10"] * 10, failure=failure)
+            for _ in range(4):
+                self.assertEqual(await portal.run(), HISTORY_PAUSED)
+            self.assertEqual(portal.saved, {})
+
+        # Quando il portale torna a rispondere, ottobre arriva.
+        portal.failing.clear()
+        self.assertEqual(await portal.run(), HISTORY_COMPLETE)
+        self.assertEqual(portal.saved["2026-10"], MONTH_DONE)
+
     async def test_a_single_failure_is_retried(self):
         portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10"])
 
@@ -269,6 +299,11 @@ class HistoryRepositoryTest(unittest.TestCase):
         self.assertEqual(
             repo._fetch_history_months_sync(self.db_path, "acc"), {"2026-08": MONTH_DONE}
         )
+
+        # rc4: i mesi "non disponibili" della rc2 si dimenticano anche loro.
+        repo._mark_history_month_sync(self.db_path, "acc", "2026-07", MONTH_UNAVAILABLE)
+        self.assertTrue(repo._reset_history_if_outdated_sync(self.db_path, "acc", 3))
+        self.assertEqual(repo._fetch_history_months_sync(self.db_path, "acc"), {})
 
     def test_history_is_per_account_and_cleared_at_logout(self):
         repo = self._repo()
