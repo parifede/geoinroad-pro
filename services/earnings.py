@@ -13,9 +13,11 @@ from app_config import APP_NAMESPACE
 
 DISCLAIMER = "Stima indicativa, non è la busta paga"
 
-# Diaria: giornate con piu' di queste ore pagate, ferie escluse.
+# Diaria: solo giornate lavorate (S, W, presente) con piu' di queste ore.
+# Niente diaria per abortive, ferie, festivi, malattia, infortunio, corsi,
+# visite e permessi, anche se pagati.
 ALLOWANCE_MIN_HOURS = 6.0
-_NO_ALLOWANCE_STATUSES = {"ferie"}
+_ALLOWANCE_STATUSES = {"lavorato", ""}
 # Altri adempimenti: pagati in base all'orario, diaria da verificare.
 UNCERTAIN_ALLOWANCE_STATUS = "adempimenti"
 
@@ -141,7 +143,9 @@ def estimate_month(
     uncertain_allowance_days = 0
     for item in daily_totals:
         status = str(item.get("status") or "")
-        if _hours(item) <= ALLOWANCE_MIN_HOURS or status in _NO_ALLOWANCE_STATUSES:
+        if _hours(item) <= ALLOWANCE_MIN_HOURS:
+            continue
+        if status not in _ALLOWANCE_STATUSES and status != UNCERTAIN_ALLOWANCE_STATUS:
             continue
         allowance_days += 1
         if status == UNCERTAIN_ALLOWANCE_STATUS:

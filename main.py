@@ -29,7 +29,13 @@ from services.earnings import (
     settings_key,
     settings_to_json,
 )
-from services.history_sync import month_bounds, payload_is_complete, run_history
+from services.history_sync import (
+    HISTORY_RULES_VERSION,
+    month_bounds,
+    payload_is_complete,
+    run_history,
+    summarize_history,
+)
 from services.bug_report import (
     build_report_id,
     build_report_text,
@@ -51,6 +57,12 @@ _HISTORY_PAUSE_SECONDS = 2.0
 _HISTORY_RETRY_SECONDS = 10.0
 _HISTORY_MONTH_TIMEOUT_SECONDS = 240.0
 _HISTORY_MAX_FAILURES = 2
+
+# Statistiche aperte quando il portale nel diario non e' ancora pronto.
+SYNC_NOT_READY_MESSAGE = (
+    "Sincronizzazione non ancora completata: torna al diario e riapri le "
+    "statistiche tra poco."
+)
 
 
 def main(page: ft.Page):
@@ -176,8 +188,8 @@ def main(page: ft.Page):
         if not state.database_path:
             return
         anchor = state.dashboard_anchor or date.today().isoformat()
-        if state.dashboard_period == "year":
-            state.dashboard_period = "month"
+        # Solo la vista mese (giorno e settimana li mostra il portale).
+        state.dashboard_period = "month"
         state.timelog_summary = await state.timelog_repository.fetch_summary(
             account_id=state.account_id,
         )
@@ -334,10 +346,10 @@ def main(page: ft.Page):
             return
         await open_dashboard()
 
-    async def set_dashboard_period(period: str) -> None:
-        if period == "year":
-            period = "month"
-        state.dashboard_period = period
+    async def set_dashboard_period(tab: str) -> None:
+        # Schede "Mese" e "Stima": stesso mese, cambia cosa si vede.
+        state.dashboard_tab = "estimate" if tab == "estimate" else "month"
+        state.dashboard_period = "month"
         await refresh_timelog_data()
         maybe_sync_empty_period()
         if page.route == ROUTE_DASHBOARD and show_dashboard_over_live_webview():
@@ -527,8 +539,16 @@ def main(page: ft.Page):
                 and webview_is_live()
             )
 
+        def report_failure(month: str, reason: str) -> None:
+            state.history_last_error = f"{month}: {reason}"
+
         try:
             await ensure_timelog_repository()
+            # Regole delle sigle o delle ore cambiate da un aggiornamento:
+            # lo storico si riscarica una volta da capo.
+            await repository.reset_history_if_outdated(
+                account_id=account, version=HISTORY_RULES_VERSION
+            )
             await run_history(
                 today=date.today,
                 fetch_months=fetch_months,
@@ -540,6 +560,7 @@ def main(page: ft.Page):
                 pause_seconds=_HISTORY_PAUSE_SECONDS,
                 retry_seconds=_HISTORY_RETRY_SECONDS,
                 max_failures=_HISTORY_MAX_FAILURES,
+                report_failure=report_failure,
             )
         except Exception as exc:
             set_history_status(f"Storico in pausa: {exc}")
@@ -576,16 +597,12 @@ def main(page: ft.Page):
                 )
                 if "missing" in str(result):
                     set_web_status("Bridge statistiche non pronto, apro i dati locali.")
-                    state.dashboard_status = (
-                        "Portale non pronto: riapri il diario e riprova."
-                    )
+                    state.dashboard_status = SYNC_NOT_READY_MESSAGE
             except RuntimeError as exc:
                 set_web_status(f"WebView non disponibile, apro le statistiche locali: {exc}")
                 state.dashboard_status = ""
         else:
-            state.dashboard_status = (
-                "Per sincronizzare apri prima il diario, poi torna alle statistiche."
-            )
+            state.dashboard_status = SYNC_NOT_READY_MESSAGE
         await open_dashboard_fast()
 
     async def sync_dashboard_period() -> None:
@@ -663,6 +680,18 @@ def main(page: ft.Page):
             page.update()
 
     async def report_bug() -> None:
+        history: dict = {}
+        try:
+            await ensure_timelog_repository()
+            history = summarize_history(
+                await state.timelog_repository.fetch_history_months(
+                    account_id=state.account_id
+                )
+            )
+        except Exception as exc:
+            history = {"error": str(exc)[:120]}
+        history["last_error"] = state.history_last_error
+        history["status"] = state.history_status
         report = {
             "captured_at": datetime.now(timezone.utc).isoformat(),
             "app_version": APP_VERSION,
@@ -676,6 +705,7 @@ def main(page: ft.Page):
             "dashboard_period": state.dashboard_period,
             "dashboard_anchor": state.dashboard_anchor,
             "period_summary": state.timelog_period_summary,
+            "history": history,
             "daily_totals": [
                 {
                     "day": item.get("day", ""),

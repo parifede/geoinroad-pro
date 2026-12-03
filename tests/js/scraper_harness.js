@@ -75,8 +75,10 @@ results.current_page_rows = app
 
 const map = {};
 const itemsByDay = new Map([
-  ["2026-10-20", { day: "2026-10-20", present: false, type_id: 3, activity_id: 9 }],
-  ["2026-10-24", { day: "2026-10-24", present: false, type_id: 2, activity_id: 6 }],
+  // Id inventati (90, 60): quelli veri sono nella tabella fissa e non
+  // passano dall'apprendimento.
+  ["2026-10-20", { day: "2026-10-20", present: false, type_id: 3, activity_id: 90 }],
+  ["2026-10-24", { day: "2026-10-24", present: false, type_id: 2, activity_id: 60 }],
 ]);
 results.learned = t.learnDayTypes(
   map,
@@ -89,15 +91,41 @@ results.learned = t.learnDayTypes(
 results.map_keys = Object.keys(map);
 const api = t.apiCalendarRows(
   [
-    { day: "2026-08-10", present: false, type_id: 3, activity_id: 9 },
-    { day: "2026-08-11", present: false, type_id: 3, activity_id: 7 },
+    { day: "2026-08-10", present: false, type_id: 3, activity_id: 90 },
+    { day: "2026-08-11", present: false, type_id: 3, activity_id: 70 },
     { day: "2026-08-12", present: true, type_id: 1, activity_id: 1, start_time: "06:25", end_time: "15:15" },
-    { day: "2026-10-25", present: false, type_id: 2, activity_id: 6 },
+    { day: "2026-10-25", present: false, type_id: 2, activity_id: 60 },
   ],
   map,
   {}
 );
 results.api_rows = api.rows.map((row) => [row.date, row.work_marker, row.value, row.source]);
+
+// Tabella fissa con giornate vere (numeri presi dallo storico reale).
+const real = t.apiCalendarRows(
+  [
+    { day: "2026-08-17", present: false, type_id: 3, activity_id: 7, start_time: null, end_time: null },
+    { day: "2026-08-15", present: false, type_id: 11, activity_id: 27 },
+    { day: "2026-08-13", present: true, type_id: 1, activity_id: 1, start_time: "06:25", end_time: "15:40" },
+    { day: "2026-08-14", present: true, type_id: 1, activity_id: 1 },
+    { day: "2026-08-18", present: true, type_id: 1, activity_id: 2, start_time: "07:00", end_time: "15:00" },
+    { day: "2026-08-19", present: true, type_id: 5, activity_id: 11 },
+    { day: "2026-09-18", present: true, type_id: 46, activity_id: 9, start_time: "06:25", end_time: "14:55" },
+    { day: "2026-09-20", present: true, type_id: 46, activity_id: 9 },
+    { day: "2025-05-06", present: false, type_id: 10, activity_id: 26, start_time: "10:00", end_time: "12:00" },
+    { day: "2025-03-20", present: false, type_id: 7, activity_id: 14, start_time: "06:25", end_time: "12:55" },
+    { day: "2025-03-21", present: false, type_id: 4, activity_id: 8 },
+    { day: "2022-09-15", present: false, type_id: 6, activity_id: 5, start_time: "08:00", end_time: "16:30" },
+    { day: "2022-05-02", present: false, type_id: 45, activity_id: 29 },
+    { day: "2025-07-05", present: false, type_id: 9, activity_id: 31 },
+    { day: "2025-07-06", present: false, type_id: 2, activity_id: 12, start_time: "08:00", end_time: "16:00" },
+  ],
+  {},
+  {}
+);
+results.table_rows = Object.fromEntries(
+  real.rows.map((row) => [row.date, [row.work_marker, row.value, row.day_type_via]])
+);
 
 const merged = app.mergeStatsPayloads(
   [

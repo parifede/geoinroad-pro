@@ -399,18 +399,19 @@
       }
       // Ogni riga del calendario e': giorno, numero, SIGLA badge (S pilota,
       // W copilota, A abortive, M malattia, I infortunio, F/FA ferie,
-      // GF festivo, R/RC riposo, altre = assenze), stato testuale e stazione.
-      // La sigla e' catturata generica (1-2 maiuscole) per coprire anche
-      // tipi non ancora noti; il testo di stato e' libero.
-      const calendarPattern = /\b(LUN|MAR|MER|GIO|VEN|SAB|DOM)\s+(\d{1,2})(?:\s+([A-Za-z]{3}))?\s+([A-Z]{1,2})\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'. ]{0,30}?)\s*\(([^)]+)\)/g;
+      // GF festivo, R/RC riposo, AA, CA/CM corsi, VIS visite, L permessi,
+      // AI/PNR assenze), stato testuale e stazione. La sigla e' catturata
+      // generica (1-3 maiuscole) per coprire anche tipi non ancora noti.
+      const calendarPattern = /\b(LUN|MAR|MER|GIO|VEN|SAB|DOM)\s+(\d{1,2})(?:\s+([A-Za-z]{3}))?\s+([A-Z]{1,3})\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'. ]{0,30}?)\s*\(([^)]+)\)/g;
       for (const match of bodyText.matchAll(calendarPattern)) {
         const monthLabel = match[3] || monthForCalendarDay(parseInt(match[2], 10));
         const workDate = isoFromItalianDay(match[2], monthLabel);
         const sigla = match[4].toUpperCase();
-        // Giornate pagate di default 8 ore: presenze (S/W) senza orario
-        // estratto, abortive (A) e ferie (F/FA). L'orario reale letto dal
-        // portale vince sempre perche' queste righe hanno priorita' minima.
-        const paidDefault = /^(S|W|A|F|FA)$/.test(sigla);
+        // Qui non c'e' orario: valgono solo le 8 ore fisse (ferie,
+        // festivi) o di riserva (abortive, malattia, infortunio). L'orario
+        // reale letto dal portale vince sempre, queste righe hanno priorita'
+        // minima; S/W e le altre giornate a orario restano a 0.
+        const paidDefault = defaultHoursFor(sigla) > 0;
         const label = match[1].toUpperCase() + " " + match[2] + " " + match[5] + " (" + match[6] + ")";
         const key = workDate + "|" + label;
         if (!seenLabels.has(key)) {
@@ -610,7 +611,53 @@
   // calendario renderizzato della settimana corrente: incrociando le due
   // fonti sugli stessi giorni si impara cosa significa ogni id, e la mappa
   // resta salvata nel browser per ricostruire anche i mesi passati.
-  const dayTypeStoreKey = "geoinroad_pro_day_types_v1";
+  // v2: la mappa imparata dalle versioni precedenti conteneva abbinamenti
+  // sbagliati (es. ferie imparate come presenza): si riparte da zero.
+  const dayTypeStoreKey = "geoinroad_pro_day_types_v2";
+
+  // Sigle del portale per activity_id, ricavate da quattro anni di storico
+  // reale (pagina del giorno + API): ogni attivita' ha sempre una sola
+  // sigla. Valgono per tutti; la mappa imparata copre solo gli id assenti.
+  const KNOWN_DAY_TYPES = {
+    "a:1": { marker: "S", status: "Presente" },
+    "a:2": { marker: "P", status: "Presente" },
+    "a:11": { marker: "W", status: "Presente no route" },
+    "a:9": { marker: "A", status: "Abortive" },
+    "a:7": { marker: "F", status: "Ferie e ROL" },
+    "a:15": { marker: "FA", status: "Ferie e ROL" },
+    "a:27": { marker: "GF", status: "Giornata Festiva" },
+    "a:26": { marker: "AA", status: "Altri Adempimenti" },
+    "a:8": { marker: "M", status: "Malattia" },
+    "a:14": { marker: "I", status: "Infortunio" },
+    "a:6": { marker: "R", status: "Libero" },
+    "a:12": { marker: "RC", status: "Libero" },
+    "a:5": { marker: "CA", status: "Corsi" },
+    "a:13": { marker: "CM", status: "Corsi" },
+    "a:29": { marker: "VIS", status: "Visite" },
+    "a:18": { marker: "L", status: "Permessi" },
+    "a:22": { marker: "AI", status: "Assenza n.r." },
+    "a:31": { marker: "PNR", status: "Assenza n.r." },
+  };
+
+  // Ore pagate per sigla. "times": solo l'orario del portale, mai 8 ore
+  // inventate (presenze, AA, corsi, visite, permessi). "times_or_8":
+  // l'orario se c'e', altrimenti 8 (abortive, malattia, infortunio).
+  // "fixed_8": sempre 8 (ferie, festivi). Ogni altra sigla: 0 ore.
+  const HOURS_RULES = {
+    S: "times", W: "times", P: "times", AA: "times",
+    CA: "times", CM: "times", VIS: "times", L: "times",
+    A: "times_or_8", M: "times_or_8", I: "times_or_8",
+    F: "fixed_8", FA: "fixed_8", GF: "fixed_8",
+  };
+
+  function hoursRule(marker) {
+    return HOURS_RULES[String(marker || "").toUpperCase()] || "none";
+  }
+
+  function defaultHoursFor(marker) {
+    const rule = hoursRule(marker);
+    return rule === "times_or_8" || rule === "fixed_8" ? 8 : 0;
+  }
 
   function loadDayTypeMap() {
     try {
@@ -640,6 +687,8 @@
         if (!marker || !item || String(row.date) > localIsoDate()) continue;
         if (item.activity_id === undefined || item.activity_id === null) continue;
         const key = "a:" + item.activity_id;
+        // Gli id della tabella fissa non si imparano: sono gia' certi.
+        if (KNOWN_DAY_TYPES[key]) continue;
         const entry = map[key] || (map[key] = {});
         const slot = entry[marker] || (entry[marker] = { status: "", days: [] });
         if (row.status) slot.status = String(row.status);
@@ -657,6 +706,8 @@
     // Solo activity_id: lo stesso type_id copre attivita' diverse (es.
     // ferie e malattia), dedurre la sigla dal tipo sbaglierebbe giorni.
     const key = "a:" + (item ? item.activity_id : "");
+    const known = KNOWN_DAY_TYPES[key];
+    if (known) return { marker: known.marker, status: known.status, via: "table" };
     const entry = map[key];
     const markers = entry ? Object.keys(entry) : [];
     if (markers.length) {
@@ -742,46 +793,47 @@
         activity_id: item.activity_id ?? "",
         day_type_via: dayType ? dayType.via : "",
       };
-      const calendarTime = timeRangeFromApiObject(item);
-      if (item.present && calendarTime.start && calendarTime.end) {
-        timeRows += 1;
-        rows.push({
-          label: "Turno " + calendarTime.start + "-" + calendarTime.end,
-          value: decimalHours(calendarTime.start, calendarTime.end),
-          raw: "driver_calendar " + day,
-          date: day,
-          start_time: calendarTime.start,
-          end_time: calendarTime.end,
-          status: dayType ? dayType.status : "",
-          work_marker: dayType ? dayType.marker : "",
-          ...ids,
-          source: "geoinroad_api/employees/driver_calendar",
-        });
-        continue;
-      }
       // Oggi e il futuro non vengono marcati dall'assenza API: il
       // calendario puo' non essere ancora aggiornato per la giornata
       // in corso e segnerebbe "riposo" un giorno lavorato.
       if (!item.present && day >= today) continue;
       const absence = String(item.absence_type || item.absence || item.reason || "").trim();
-      const marker = dayType ? dayType.marker : (item.present ? "W" : "R");
-      const status = (dayType && dayType.status) || absence || (item.present ? "Presente no route" : "Libero");
-      // Presenze senza orario, abortive e ferie: 8 ore pagate di default.
-      const paid = /^(S|W|A|F|FA)$/.test(marker);
+      const marker = dayType ? dayType.marker : (item.present ? "P" : "R");
+      const status = (dayType && dayType.status) || absence || (item.present ? "Presente" : "Libero");
+      const rule = hoursRule(marker);
+      const calendarTime = timeRangeFromApiObject(item);
+      const hasTime = !!(calendarTime.start && calendarTime.end);
+      // Anche AA, malattia, corsi... hanno l'orario pur non essendo
+      // "presenze": l'orario vale per ogni sigla che si paga a orario.
+      const timed = hasTime && (rule === "times" || rule === "times_or_8");
+      const fallback = timed ? 0 : defaultHoursFor(marker);
+      if (timed) timeRows += 1;
       rows.push({
-        label: status,
-        value: paid ? "8.00" : "0",
+        label: timed ? "Turno " + calendarTime.start + "-" + calendarTime.end : status,
+        value: timed ? decimalHours(calendarTime.start, calendarTime.end) : fallback ? "8.00" : "0",
         raw: "driver_calendar " + day,
         date: day,
+        ...(timed ? { start_time: calendarTime.start, end_time: calendarTime.end } : {}),
         status: status,
         work_marker: marker,
         ...ids,
-        source: paid
+        source: fallback
           ? "geoinroad_api/employees/driver_calendar-default"
           : "geoinroad_api/employees/driver_calendar",
       });
     }
     return { rows, timeRows };
+  }
+
+  async function waitForPortalApi(timeoutMs) {
+    const startedAt = Date.now();
+    for (;;) {
+      const nuxt = window.$nuxt;
+      const axios = nuxt && nuxt.$axios;
+      if (axios && typeof axios.$get === "function") return axios;
+      if (Date.now() - startedAt >= timeoutMs) return null;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
   }
 
   async function collectApiStats(range) {
@@ -796,9 +848,14 @@
       errors: [],
     };
     const api = { debug, items: [], weekItems: [], routeRows: [], calendarOk: false };
-    const nuxt = window.$nuxt;
-    const axios = nuxt && nuxt.$axios;
-    if (!axios || typeof axios.$get !== "function") return api;
+    // Lo strumento del portale (window.$nuxt) puo' non essere ancora
+    // pronto subito dopo un caricamento: si aspetta un po' invece di
+    // rinunciare al primo tentativo.
+    const axios = await waitForPortalApi(10000);
+    if (!axios) {
+      debug.errors.push("portal api not ready");
+      return api;
+    }
     debug.api_available = true;
 
     let employee = {};
@@ -1334,6 +1391,9 @@
     }
 
     const merged = mergeStatsPayloads(payloads, fetches);
+    // Per capire dai report perche' un mese non arriva.
+    merged.debug.api_ready = !!api.debug.api_available;
+    merged.debug.api_errors = (api.debug.errors || []).slice(0, 5);
     // Con il calendario API letto il periodo e' completo: il salvataggio
     // puo' ripulire le ore vecchie (anche errate) dei giorni del periodo.
     if (api.calendarOk) merged.sync_range = { from, to };

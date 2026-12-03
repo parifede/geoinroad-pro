@@ -95,25 +95,30 @@ class EstimateTest(unittest.TestCase):
         self.assertTrue(estimate["overtime_rate_is_ordinary"])
         self.assertEqual(estimate["overtime_amount"], 210)
 
-    def test_allowance_over_six_hours_but_never_on_vacation(self):
+    def test_allowance_only_on_worked_days_over_six_hours(self):
         settings = EarningsSettings(10.0, 40.0, daily_allowance=30.0)
         totals = [
-            _day(2, 8.5),                  # normale: diaria
+            _day(2, 8.5),                  # lavorato: diaria
             _day(3, 6.0),                  # esattamente 6: no
-            _day(4, 8.0, "abortive"),      # abortive 8 h: diaria
-            _day(5, 8.0, "ferie"),         # ferie: mai
+            _day(4, 8.0, "abortive"),      # abortive: no
+            _day(5, 8.0, "ferie"),         # ferie: no
             _day(6, 7.0, "adempimenti"),   # AA oltre 6 h: diaria, da verificare
+            _day(9, 8.0, "festivo"),       # festivo: no
+            _day(10, 8.0, "malattia"),     # malattia: no
+            _day(11, 8.5, "corsi"),        # corsi: no
+            _day(12, 7.0, "visite"),       # visite: no
+            _day(13, 7.0, "permesso"),     # permessi: no
             _day(7, 0.0, "riposo"),
         ]
 
         estimate = estimate_month(totals, _NOVEMBER, settings)
 
-        self.assertEqual(estimate["allowance_days"], 3)
+        self.assertEqual(estimate["allowance_days"], 2)
         self.assertEqual(estimate["uncertain_allowance_days"], 1)
-        self.assertEqual(estimate["allowance_amount"], 90)
-        # Le ferie contano come ore ordinarie pagate.
-        self.assertEqual(estimate["paid_hours"], 37.5)
-        self.assertEqual(estimate["gross_total"], 375 + 90)
+        self.assertEqual(estimate["allowance_amount"], 60)
+        # Tutte le ore pagate contano come ordinarie (sotto la soglia).
+        self.assertEqual(estimate["paid_hours"], 76.0)
+        self.assertEqual(estimate["gross_total"], 760 + 60)
 
     def test_formatting(self):
         self.assertEqual(format_euro(1234.5), "1.234,50 €")

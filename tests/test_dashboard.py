@@ -40,7 +40,9 @@ class DashboardTest(unittest.TestCase):
 
         self.assertIsInstance(view, ft.View)
 
-    def test_dashboard_period_filter_removes_year_report(self):
+    def test_dashboard_offers_only_month_and_estimate_tabs(self):
+        # Giorno e settimana li mostra gia' il portale: restano il mese e
+        # la stima.
         state = AppState()
 
         view = build_dashboard_view(
@@ -51,10 +53,12 @@ class DashboardTest(unittest.TestCase):
         )
 
         labels = _collect_text_values(view)
-        self.assertIn("Giorno", labels)
-        self.assertIn("Week", labels)
         self.assertIn("Mese", labels)
+        self.assertIn("Stima", labels)
+        self.assertNotIn("Giorno", labels)
+        self.assertNotIn("Week", labels)
         self.assertNotIn("Anno", labels)
+        self.assertEqual(state.dashboard_period, "month")
 
     def test_month_chart_title_names_current_month(self):
         self.assertEqual(_chart_title("month", "2026-05-05"), "Mese maggio")

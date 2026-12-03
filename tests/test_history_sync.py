@@ -8,7 +8,11 @@ from services.history_sync import (
     HISTORY_COMPLETE,
     HISTORY_PAUSED,
     HISTORY_STOPPED,
+    MONTH_UNAVAILABLE,
+    failed_status,
+    failure_reason,
     run_history,
+    summarize_history,
     MONTH_DONE,
     MONTH_EMPTY,
     history_is_complete,
@@ -58,6 +62,29 @@ class HistoryPlanTest(unittest.TestCase):
         self.assertEqual(
             month_bounds("2025-12"), (date(2025, 12, 1), date(2025, 12, 31))
         )
+
+    def test_failure_counting_and_reasons(self):
+        self.assertEqual(failed_status(None), "failed1")
+        self.assertEqual(failed_status("failed1"), "failed2")
+        self.assertEqual(failed_status("failed2"), MONTH_UNAVAILABLE)
+        self.assertIn("tempo scaduto", failure_reason({}))
+        self.assertEqual(
+            failure_reason({"debug": {"api_ready": False}}), "portale non pronto"
+        )
+        self.assertIn(
+            "403", failure_reason({"debug": {"api_ready": True, "api_errors": ["calendar api: 403"]}})
+        )
+
+    def test_history_summary_for_bug_reports(self):
+        summary = summarize_history(
+            {"2026-10": MONTH_DONE, "2026-09": "failed2", "2021-08": MONTH_UNAVAILABLE,
+             "2021-07": MONTH_EMPTY}
+        )
+        self.assertEqual(summary["done"], 1)
+        self.assertEqual(summary["empty"], 1)
+        self.assertEqual(summary["unavailable"], ["2021-08"])
+        self.assertEqual(summary["failed"], ["2026-09 (failed2)"])
+        self.assertEqual(summary["oldest"], "2021-07")
 
     def test_payload_classification(self):
         self.assertFalse(payload_is_complete({"rows": []}))
@@ -163,14 +190,36 @@ class HistoryRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(done_before & set(portal.requested))
         self.assertEqual(portal.requested[0], "2026-09")
 
-    async def test_a_failed_month_is_retried_then_paused_without_marking(self):
+    async def test_a_failed_month_is_retried_then_paused_without_marking_it_done(self):
         portal = _FakePortal(first_worked_month="2026-01", failing=["2026-10", "2026-10"])
 
         self.assertEqual(await portal.run(), HISTORY_PAUSED)
 
         self.assertEqual(portal.requested, ["2026-10", "2026-10"])
-        self.assertEqual(portal.saved, {})
+        # Non e' "fatto": resta da riprovare, con il conto delle aperture.
+        self.assertEqual(portal.saved, {"2026-10": "failed1"})
         self.assertIn("pausa", portal.statuses[-1])
+
+    async def test_a_month_failing_at_three_openings_is_skipped(self):
+        portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10"] * 6)
+
+        self.assertEqual(await portal.run(), HISTORY_PAUSED)
+        self.assertEqual(await portal.run(), HISTORY_PAUSED)
+        # Terza apertura: ottobre diventa "non disponibile" e si prosegue.
+        self.assertEqual(await portal.run(), HISTORY_COMPLETE)
+
+        self.assertEqual(portal.saved["2026-10"], MONTH_UNAVAILABLE)
+        self.assertEqual(portal.saved["2026-09"], MONTH_DONE)
+
+    async def test_a_failed_month_is_retried_at_the_next_opening(self):
+        portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10", "2026-10"])
+        await portal.run()
+        portal.requested.clear()
+
+        self.assertEqual(await portal.run(), HISTORY_COMPLETE)
+
+        self.assertEqual(portal.requested[0], "2026-10")
+        self.assertEqual(portal.saved["2026-10"], MONTH_DONE)
 
     async def test_a_single_failure_is_retried(self):
         portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10"])
@@ -204,6 +253,21 @@ class HistoryRepositoryTest(unittest.TestCase):
         self.assertEqual(
             reopened._fetch_history_months_sync(self.db_path, "acc"),
             {"2026-10": MONTH_DONE, "2026-09": MONTH_EMPTY},
+        )
+
+    def test_history_is_downloaded_again_once_when_rules_change(self):
+        repo = self._repo()
+        repo._mark_history_month_sync(self.db_path, "acc", "2026-08", MONTH_DONE)
+
+        # Primo avvio con le regole nuove: i mesi vecchi si dimenticano...
+        self.assertTrue(repo._reset_history_if_outdated_sync(self.db_path, "acc", 2))
+        self.assertEqual(repo._fetch_history_months_sync(self.db_path, "acc"), {})
+        repo._mark_history_month_sync(self.db_path, "acc", "2026-08", MONTH_DONE)
+
+        # ...una volta sola: ai riavvii successivi restano.
+        self.assertFalse(self._repo()._reset_history_if_outdated_sync(self.db_path, "acc", 2))
+        self.assertEqual(
+            repo._fetch_history_months_sync(self.db_path, "acc"), {"2026-08": MONTH_DONE}
         )
 
     def test_history_is_per_account_and_cleared_at_logout(self):

@@ -9,6 +9,16 @@ from datetime import date, timedelta
 
 MONTH_DONE = "done"
 MONTH_EMPTY = "empty"
+# Mese che il portale non ha mai dato (errore) per FAILURES_TO_GIVE_UP
+# aperture di fila: si salta, e conta come vuoto per decidere lo stop.
+MONTH_UNAVAILABLE = "unavailable"
+_FAILED_PREFIX = "failed"
+FAILURES_TO_GIVE_UP = 3
+
+# Versione delle regole con cui e' stato scaricato lo storico. Quando le
+# regole cambiano (sigle, ore) lo storico si riscarica una volta da capo.
+# 2: tabella fissa delle sigle, ore per sigla, festivi a 8 ore.
+HISTORY_RULES_VERSION = 2
 
 # Un anno intero senza nulla: prima di li' non si lavorava ancora.
 EMPTY_MONTHS_TO_STOP = 12
@@ -48,9 +58,9 @@ def next_history_month(today: date, months: dict[str, str]) -> str | None:
     empty_run = 0
     for _ in range(MAX_YEARS_BACK * 12):
         status = months.get(key)
-        if status is None:
+        if status is None or status.startswith(_FAILED_PREFIX):
             return key
-        empty_run = empty_run + 1 if status == MONTH_EMPTY else 0
+        empty_run = empty_run + 1 if status in (MONTH_EMPTY, MONTH_UNAVAILABLE) else 0
         if empty_run >= EMPTY_MONTHS_TO_STOP:
             return None
         key = previous_month(key)
@@ -59,6 +69,51 @@ def next_history_month(today: date, months: dict[str, str]) -> str | None:
 
 def history_is_complete(today: date, months: dict[str, str]) -> bool:
     return next_history_month(today, months) is None
+
+
+def failed_status(previous: str | None) -> str:
+    """Stato dopo un'altra apertura in cui il mese non e' arrivato."""
+    previous = previous or ""
+    count = 0
+    if previous.startswith(_FAILED_PREFIX):
+        try:
+            count = int(previous[len(_FAILED_PREFIX):])
+        except ValueError:
+            count = 0
+    count += 1
+    if count >= FAILURES_TO_GIVE_UP:
+        return MONTH_UNAVAILABLE
+    return f"{_FAILED_PREFIX}{count}"
+
+
+def failure_reason(payload: dict) -> str:
+    """Perche' un mese non e' arrivato, in parole semplici (per i report)."""
+    if not payload:
+        return "nessuna risposta dal portale (tempo scaduto)"
+    debug = payload.get("debug") or {}
+    if debug.get("api_ready") is False:
+        return "portale non pronto"
+    errors = [str(error) for error in debug.get("api_errors") or [] if error]
+    if errors:
+        return "; ".join(errors)[:200]
+    return "calendario del mese non letto"
+
+
+def summarize_history(months: dict[str, str]) -> dict:
+    """Riassunto per la segnalazione bug: quanti mesi e quali mancano."""
+    summary = {"done": 0, "empty": 0, "unavailable": [], "failed": []}
+    for key in sorted(months):
+        status = months[key]
+        if status == MONTH_DONE:
+            summary["done"] += 1
+        elif status == MONTH_EMPTY:
+            summary["empty"] += 1
+        elif status == MONTH_UNAVAILABLE:
+            summary["unavailable"].append(key)
+        elif status.startswith(_FAILED_PREFIX):
+            summary["failed"].append(f"{key} ({status})")
+    summary["oldest"] = min(months) if months else ""
+    return summary
 
 
 def payload_is_complete(payload: dict) -> bool:
@@ -106,6 +161,7 @@ async def run_history(
     pause_seconds: float = 2.0,
     retry_seconds: float = 10.0,
     max_failures: int = 2,
+    report_failure=None,
 ) -> str:
     """Scarica i mesi mancanti uno alla volta, dal piu' recente.
 
@@ -116,7 +172,8 @@ async def run_history(
     """
     failures = 0
     while is_active():
-        month = next_history_month(today(), await fetch_months())
+        months = await fetch_months()
+        month = next_history_month(today(), months)
         if month is None:
             set_status("")
             return HISTORY_COMPLETE
@@ -125,12 +182,24 @@ async def run_history(
         if not is_active():
             return HISTORY_STOPPED
         if not payload_is_complete(payload):
+            if report_failure is not None:
+                report_failure(month, failure_reason(payload))
             failures += 1
-            if failures >= max_failures:
-                set_status("Storico in pausa: riprendo alla prossima apertura.")
-                return HISTORY_PAUSED
-            await sleep(retry_seconds)
-            continue
+            if failures < max_failures:
+                await sleep(retry_seconds)
+                continue
+            # Il mese non arriva neanche in questa apertura: si tiene il
+            # conto; alla terza apertura si salta e si va avanti.
+            status = failed_status(months.get(month))
+            await mark_month(month, status)
+            if status == MONTH_UNAVAILABLE:
+                failures = 0
+                continue
+            set_status(
+                "Storico in pausa: il portale non risponde, riprovo alla "
+                "prossima apertura."
+            )
+            return HISTORY_PAUSED
         failures = 0
         await mark_month(month, MONTH_EMPTY if payload_is_empty(payload) else MONTH_DONE)
         await sleep(pause_seconds)

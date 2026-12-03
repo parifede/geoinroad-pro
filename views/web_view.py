@@ -153,7 +153,7 @@ def _build_quick_menu(
     menu_icon = ft.Icon(ft.Icons.MENU, color=ft.Colors.WHITE, size=26)
     panel = ft.Column(
         left=16,
-        bottom=144,
+        bottom=120,
         spacing=8,
         visible=False,
         horizontal_alignment=ft.CrossAxisAlignment.START,
@@ -233,7 +233,7 @@ def _build_quick_menu(
             panel,
             ft.Container(
                 left=16,
-                bottom=56,
+                bottom=32,
                 width=64,
                 height=64,
                 border_radius=18,

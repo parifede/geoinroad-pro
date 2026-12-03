@@ -68,16 +68,21 @@ def build_dashboard_view(
                                     _period_nav(page, state, on_shift_period, on_reset_period),
                                     _sync_status(state),
                                     ft.Container(height=10),
-                                    _metrics_row(state),
-                                    ft.Container(height=16),
-                                    _chart_card(state.timelog_daily_totals, state.dashboard_period),
                                     *(
                                         [
-                                            ft.Container(height=16),
                                             _earnings_card(page, state, on_edit_earnings),
+                                            ft.Container(height=16),
+                                            _estimate_disclaimer(),
                                         ]
-                                        if state.dashboard_period == "month"
-                                        else []
+                                        if state.dashboard_tab == "estimate"
+                                        else [
+                                            _metrics_row(state),
+                                            ft.Container(height=16),
+                                            _chart_card(
+                                                state.timelog_daily_totals,
+                                                state.dashboard_period,
+                                            ),
+                                        ]
                                     ),
                                     ft.Container(height=40),
                                 ],
@@ -178,10 +183,11 @@ def _period_filter(
     state: AppState,
     on_period_change: Callable[[str], Awaitable[None]],
 ) -> ft.Control:
+    # Due schede sullo stesso mese: il calendario e la stima. Giorno e
+    # settimana li mostra gia' il portale.
     options = [
-        ("day", "Giorno"),
-        ("week", "Week"),
         ("month", "Mese"),
+        ("estimate", "Stima"),
     ]
     return ft.Container(
         padding=ft.padding.symmetric(horizontal=16),
@@ -192,14 +198,14 @@ def _period_filter(
                 ft.Container(
                     padding=ft.padding.symmetric(horizontal=14, vertical=9),
                     border_radius=999,
-                    bgcolor=_ACCENT if state.dashboard_period == key else _CARD,
+                    bgcolor=_ACCENT if state.dashboard_tab == key else _CARD,
                     ink=True,
                     on_click=lambda _, p=key: page.run_task(on_period_change, p),
                     content=ft.Text(
                         label,
                         size=13,
                         weight=ft.FontWeight.W_700,
-                        color=ft.Colors.WHITE if state.dashboard_period == key else _TEXT,
+                        color=ft.Colors.WHITE if state.dashboard_tab == key else _TEXT,
                     ),
                 )
                 for key, label in options
@@ -381,10 +387,11 @@ def _chart_card(daily_totals: list[dict], period: str) -> ft.Control:
                 ),
                 content,
                 ft.Text(
-                    "Verde: lavorato · Verde chiaro: abortive (8 h) · "
-                    "Giallo: ferie (8 h) · Rosa: altri adempimenti · "
-                    "Blu: riposo · Arancio: festivo · "
-                    "Rosso: malattia/infortunio · Grigio: assenza",
+                    "Verde: lavorato · Verde chiaro: abortive · "
+                    "Giallo: ferie (8 h) · Arancio: festivo (8 h) · "
+                    "Rosa: altri adempimenti · Viola: corsi e visite · "
+                    "Verde acqua: permessi · Rosso: malattia/infortunio · "
+                    "Blu: riposo · Grigio: assenza",
                     size=10,
                     color=_MUTED,
                     visible=bool(daily_totals),
@@ -493,6 +500,8 @@ _WORKED_COLOR = "#388E3C"
 _ABORTIVE_COLOR = "#81C784"
 _DAY_STATUS_STYLES = {
     "adempimenti": ("AA", "#EC407A"),
+    "corsi": ("Corsi", "#8E24AA"),
+    "visite": ("Visite", "#8E24AA"),
     "riposo": ("Riposo", "#1E88E5"),
     "ferie": ("Ferie", "#FBC02D"),
     "permesso": ("Perm.", "#26A69A"),
@@ -511,9 +520,11 @@ def _month_day_cell(item: dict, max_val: float) -> ft.Control:
     status_style = _DAY_STATUS_STYLES.get(status) if val <= 0 else None
 
     if val > 0:
+        # Giornate pagate ma non lavorate (ferie, malattia, corsi...): il
+        # colore del loro tipo, con le ore sotto.
         if status == "abortive":
             bar_color = _ABORTIVE_COLOR
-        elif status in ("ferie", "adempimenti"):
+        elif status in _DAY_STATUS_STYLES:
             bar_color = _DAY_STATUS_STYLES[status][1]
         else:
             bar_color = _WORKED_COLOR
@@ -685,6 +696,49 @@ def _earnings_card(
     )
 
 
+_DISCLAIMER_POINTS = (
+    "È una stima lorda, fatta solo con le cifre che hai inserito tu.",
+    "Non toglie tasse né contributi: il netto in busta è più basso.",
+    "Malattia e infortunio sono contati come ore pagate piene; in busta "
+    "la malattia è pagata solo in parte.",
+    "Straordinari e diaria seguono regole semplificate (soglia mensile, "
+    "più di 6 ore): in busta possono risultare diversi.",
+    "Ferie, festivi, corsi e visite seguono le regole dell'app, non il "
+    "tuo contratto.",
+)
+
+
+def _estimate_disclaimer() -> ft.Control:
+    return ft.Container(
+        margin=ft.margin.symmetric(horizontal=16),
+        padding=ft.padding.symmetric(horizontal=20, vertical=18),
+        bgcolor="#FDECF3",
+        border=ft.border.all(1, _ACCENT),
+        border_radius=20,
+        content=ft.Column(
+            spacing=8,
+            controls=[
+                ft.Row(
+                    spacing=8,
+                    controls=[
+                        ft.Icon(ft.Icons.INFO_OUTLINE, color=_ACCENT, size=22),
+                        ft.Text(
+                            "Non è la busta paga",
+                            size=17,
+                            weight=ft.FontWeight.W_800,
+                            color=_TEXT,
+                        ),
+                    ],
+                ),
+                *[
+                    ft.Text(f"• {point}", size=13, color=_TEXT)
+                    for point in _DISCLAIMER_POINTS
+                ],
+            ],
+        ),
+    )
+
+
 def _parse_iso_date(value) -> date | None:
     try:
         return date.fromisoformat(str(value or "")[:10]).replace(day=1)
@@ -706,6 +760,10 @@ def build_earnings_dialog(
             value=format_number(value) if value else "",
             hint_text=hint,
             keyboard_type=ft.KeyboardType.NUMBER,
+            color=ft.Colors.WHITE,
+            label_style=ft.TextStyle(color="#BDBDBD"),
+            hint_style=ft.TextStyle(color="#757575"),
+            border_color="#555555",
             focused_border_color=_ACCENT,
             cursor_color=_ACCENT,
         )
@@ -726,7 +784,7 @@ def build_earnings_dialog(
         settings.weekly_hours if settings else None,
         "es. 40",
     )
-    error = ft.Text("", size=12, color=ft.Colors.RED_700, visible=False)
+    error = ft.Text("", size=12, color="#FF8A80", visible=False)
 
     def show_error(message: str) -> None:
         error.value = message
@@ -744,9 +802,12 @@ def build_earnings_dialog(
             }
         )
 
+    button_style = ft.ButtonStyle(color=_ACCENT)
     return ft.AlertDialog(
         modal=True,
-        title=ft.Text("Stima del mese"),
+        # Sempre nera, anche col tema chiaro del telefono.
+        bgcolor="#000000",
+        title=ft.Text("Stima del mese", color=ft.Colors.WHITE),
         content=ft.Column(
             tight=True,
             spacing=12,
@@ -755,10 +816,10 @@ def build_earnings_dialog(
                 ft.Text(
                     "Le cifre restano solo su questo telefono. Straordinari: le "
                     "ore oltre la soglia mensile (ore settimanali / 5 × giorni "
-                    "dal lunedì al venerdì). Diaria: giorni con più di 6 ore, "
-                    "ferie escluse.",
+                    "dal lunedì al venerdì). Diaria: solo giornate lavorate "
+                    "con più di 6 ore.",
                     size=12,
-                    color=_MUTED,
+                    color="#BDBDBD",
                 ),
                 hourly,
                 overtime,
@@ -768,8 +829,8 @@ def build_earnings_dialog(
             ],
         ),
         actions=[
-            ft.TextButton("Annulla", on_click=lambda _: page.pop_dialog()),
-            ft.TextButton("Salva", on_click=lambda _: page.run_task(save)),
+            ft.TextButton("Annulla", style=button_style, on_click=lambda _: page.pop_dialog()),
+            ft.TextButton("Salva", style=button_style, on_click=lambda _: page.run_task(save)),
         ],
     )
 

@@ -101,7 +101,10 @@ class AppState:
     timelog_period_summary: dict = field(default_factory=dict)
     timelog_recent_entries: list[dict] = field(default_factory=list)
     timelog_daily_totals: list[dict] = field(default_factory=list)
-    dashboard_period: str = "week"
+    # Le statistiche mostrano solo il mese; la scheda sceglie fra il
+    # calendario ("month") e la stima ("estimate").
+    dashboard_period: str = "month"
+    dashboard_tab: str = "month"
     dashboard_anchor: str = ""
     dashboard_status: str = ""
     # Solo periodi in corso: i mesi passati li porta lo storico, ricordato
@@ -111,6 +114,8 @@ class AppState:
     # EarningsSettings dell'account (paga, diaria, ore di contratto) o None.
     earnings_settings: object = None
     history_status: str = ""
+    # Ultimo mese non arrivato e perche' (per la segnalazione bug).
+    history_last_error: str = ""
     # mese "AAAA-MM" -> (account, future) in attesa del payload dello script.
     history_waiters: dict = field(default_factory=dict)
     database_path: str = ""

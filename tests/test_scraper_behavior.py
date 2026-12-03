@@ -33,7 +33,7 @@ class ScraperBehaviorTest(unittest.TestCase):
         # Il sabato futuro mostra la presenza pianificata (W): non deve
         # insegnare che activity 6 (riposo) significa "presente".
         self.assertEqual(self.results["learned"], 1)
-        self.assertEqual(self.results["map_keys"], ["a:9"])
+        self.assertEqual(self.results["map_keys"], ["a:90"])
 
     def test_api_absences_use_learned_markers(self):
         rows = {row[0]: row[1:] for row in self.results["api_rows"]}
@@ -47,6 +47,32 @@ class ScraperBehaviorTest(unittest.TestCase):
         self.assertEqual(rows["2026-08-12"][1], "8.83")
         # Assenze future non ancora definitive: ignorate.
         self.assertNotIn("2026-10-25", rows)
+
+    def test_real_day_types_and_hours_come_from_the_fixed_table(self):
+        rows = self.results["table_rows"]
+        # Ferie e festivi: sempre 8 ore (le ferie di agosto erano lette
+        # come presenza).
+        self.assertEqual(rows["2026-08-17"], ["F", "8.00", "table"])
+        self.assertEqual(rows["2026-08-15"], ["GF", "8.00", "table"])
+        # Presenze: solo l'orario del portale, mai 8 ore inventate.
+        self.assertEqual(rows["2026-08-13"], ["S", "9.25", "table"])
+        self.assertEqual(rows["2026-08-14"], ["S", "0", "table"])
+        self.assertEqual(rows["2026-08-18"], ["P", "8.00", "table"])
+        self.assertEqual(rows["2026-08-19"], ["W", "0", "table"])
+        # Abortive: orario se c'e', altrimenti 8.
+        self.assertEqual(rows["2026-09-18"], ["A", "8.50", "table"])
+        self.assertEqual(rows["2026-09-20"], ["A", "8.00", "table"])
+        # AA e infortunio hanno l'orario pur non essendo presenze.
+        self.assertEqual(rows["2025-05-06"], ["AA", "2.00", "table"])
+        self.assertEqual(rows["2025-03-20"], ["I", "6.50", "table"])
+        # Malattia senza orario: 8 ore.
+        self.assertEqual(rows["2025-03-21"], ["M", "8.00", "table"])
+        # Corsi a orario; visite senza orario e assenze: 0 ore.
+        self.assertEqual(rows["2022-09-15"], ["CA", "8.50", "table"])
+        self.assertEqual(rows["2022-05-02"], ["VIS", "0", "table"])
+        self.assertEqual(rows["2025-07-05"], ["PNR", "0", "table"])
+        # Riposo: 0 ore anche se il portale scrive un orario.
+        self.assertEqual(rows["2025-07-06"], ["RC", "0", "table"])
 
     def test_default_hours_are_counted_once_per_day(self):
         self.assertEqual(self.results["default_rows_per_day"], 1)

@@ -27,7 +27,7 @@ I nomi delle voci cambiano un po' da telefono a telefono.
 2. Se il telefono ha impronta o PIN, Android ti chiede di confermare: serve a proteggere le credenziali salvate. Da lì in poi te lo chiede a ogni apertura dell'app.
 3. Si apre il diario. Il menu rapido è il pulsante in basso a sinistra; da lì apri **Statistiche lavoro**.
 4. La prima volta le statistiche si riempiono da sole: prima il mese in corso, poi i mesi passati, uno alla volta. Ci vuole un po', e puoi usare l'app nel frattempo.
-5. Facoltativo: in **Statistiche** → **Mese** → **Imposta** puoi inserire paga oraria, ore settimanali da contratto, paga straordinaria e diaria per vedere una stima lorda del mese. Le cifre restano sul telefono. È una stima indicativa, non è la busta paga.
+5. Facoltativo: in **Statistiche** → scheda **Stima** → **Imposta** puoi inserire paga oraria, ore settimanali da contratto, paga straordinaria e diaria per vedere una stima lorda del mese. Le cifre restano sul telefono. È una stima indicativa, non è la busta paga: la scheda spiega cosa non viene calcolato.
 
 ### Aggiornare
 
@@ -82,8 +82,8 @@ Per evitare conteggi sbagliati, l'app ignora i giorni futuri rispetto al giorno 
 - Login automatico con fallback locale.
 - Drawer flottante con ricarica, statistiche lavoro, segnala bug e logout.
 - Logout con cancellazione credenziali e dati locali dell'account.
-- Statistiche per giorno, settimana Geoin ROAD e mese, con lo storico dei mesi passati scaricato una volta sola.
-- Stima lorda del mese con paga, straordinari e diaria inseriti dall'utente.
+- Statistiche del mese con il tipo di ogni giornata (sigle del portale: S, W, A, F/FA, GF, AA, M, I, corsi, visite, permessi, riposi) e lo storico dei mesi passati scaricato una volta sola.
+- Scheda Stima: stima lorda del mese con paga, straordinari e diaria inseriti dall'utente.
 - Credenziali nel vault protetto del telefono (impronta o PIN), mai in chiaro.
 - Conteggio ore in formato orario reale, non decimale.
 - Splash screen con logo animato.
