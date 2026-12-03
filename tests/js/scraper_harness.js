@@ -49,6 +49,11 @@ const context = vm.createContext({
   localStorage: {
     getItem: (key) => (storage.has(key) ? storage.get(key) : null),
     setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key),
+    get length() {
+      return storage.size;
+    },
+    key: (index) => Array.from(storage.keys())[index] || null,
   },
   Date: FixedDate,
   setTimeout,
@@ -57,6 +62,7 @@ const context = vm.createContext({
   clearInterval,
   URL,
 });
+window.localStorage = context.localStorage;
 vm.runInContext(source, context);
 const app = window.GeoinroadApp;
 const t = app.internals;
@@ -181,5 +187,70 @@ window.$nuxt = {
     calendar_calls: requested.filter((url) => url.includes("driver_calendar")).length,
     route_calls: requested.filter((url) => url.includes("planner/route")).length,
   };
+
+  // Portale aggiornato: niente window.$nuxt. L'app chiama gli stessi
+  // indirizzi da sola.
+  delete window.$nuxt;
+  const calendarBody = {
+    employee_calendars: [
+      { day: "2026-08-17", present: false, type_id: 3, activity_id: 7, start_time: null, end_time: null },
+      { day: "2026-08-13", present: true, type_id: 1, activity_id: 1, start_time: "06:25", end_time: "15:40" },
+    ],
+  };
+  function fakeFetch(requiredAuth, calls) {
+    return async (url, init) => {
+      const auth = ((init && init.headers) || {}).Authorization || "";
+      calls.push({ url: String(url), auth, credentials: (init || {}).credentials || "" });
+      if (requiredAuth && auth !== requiredAuth) {
+        return { ok: false, status: 401, json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => (String(url).includes("driver_calendar") ? calendarBody : { routes: [] }),
+      };
+    };
+  }
+  async function lastPayloadOf(options) {
+    const before = emitted.length;
+    await app.collectStats(options);
+    const lines = emitted.slice(before).filter((line) => line.startsWith("GEOINROAD_APP::STATS::"));
+    return JSON.parse(lines[lines.length - 1].slice("GEOINROAD_APP::STATS::".length));
+  }
+  const augustOptions = { background: true, history: true, from: "2026-08-01", to: "2026-08-31", month: "2026-08" };
+
+  // 1. Basta la sessione (cookie).
+  const cookieCalls = [];
+  window.fetch = fakeFetch("", cookieCalls);
+  t.installAuthSniffer();
+  const viaCookie = await lastPayloadOf(augustOptions);
+  results.direct_cookie = {
+    sync_range: viaCookie.sync_range || null,
+    via: viaCookie.debug.api_via,
+    rows: viaCookie.rows.filter((row) => row.date === "2026-08-17").map((row) => [row.work_marker, row.value]),
+    relative_urls: cookieCalls.every((call) => call.url.startsWith("/geoinroad_api/")),
+    credentials: Array.from(new Set(cookieCalls.map((call) => call.credentials))),
+  };
+
+  // 2. Il portale vuole la chiave: quella vista nelle sue richieste e'
+  //    vecchia, vale quella salvata. Numero dipendente dalle richieste.
+  storage.delete("geoinroad_employee");
+  storage.set("auth._token.local", "Bearer s3cr3tT0k");
+  const tokenCalls = [];
+  window.fetch = fakeFetch("Bearer s3cr3tT0k", tokenCalls);
+  t.installAuthSniffer();
+  await window.fetch("/geoinroad_api/planner/route?day=2026-09-01&employee=2460", {
+    headers: { Authorization: "Bearer vecchia" },
+  });
+  const viaToken = await lastPayloadOf(augustOptions);
+  results.direct_token = {
+    sync_range: viaToken.sync_range || null,
+    via: viaToken.debug.api_via,
+    employee: t.portalAuth.employee,
+    employee_in_urls: tokenCalls.filter((call) => call.url.includes("driver_calendar")).every((call) => call.url.includes("employee=2460")),
+    key_names: JSON.stringify(viaToken).includes("auth._token.local"),
+    secret_leaked: JSON.stringify(viaToken).includes("s3cr3tT0k"),
+  };
+
   process.stdout.write(JSON.stringify(results));
 })();

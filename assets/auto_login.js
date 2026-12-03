@@ -825,15 +825,200 @@
     return { rows, timeRows };
   }
 
+  // ---------------------------------------------------------------------
+  // Accesso alle API del portale (le stesse che usa la pagina del giorno).
+  // 1. lo strumento della pagina, se c'e' (window.$nuxt.$axios);
+  // 2. altrimenti chiamata diretta agli stessi indirizzi con la sessione
+  //    gia' aperta (cookie) e, se il portale la chiede, la chiave di
+  //    accesso che il portale stesso usa o ha salvato nel telefono.
+  // Le richieste vanno solo al portale (indirizzi relativi, stessa origine).
+  // ---------------------------------------------------------------------
+  const portalAuth = window.__geoinroadPortalAuth || (window.__geoinroadPortalAuth = {
+    header: "",
+    employee: "",
+    nuxtMissing: false,
+    // fetch originale (senza ascolto): le richieste dell'app non devono
+    // sovrascrivere la chiave vista nelle richieste del portale.
+    rawFetch: null,
+    // Modo che ha funzionato l'ultima volta: si prova per primo.
+    working: null,
+  });
+
+  function noteAuthFromRequest(url, headerValue) {
+    if (headerValue && /^(Bearer|Token|JWT)\s+\S+/i.test(String(headerValue))) {
+      portalAuth.header = String(headerValue);
+    }
+    const match = String(url || "").match(/[?&]employee=(\d+)/);
+    if (match) portalAuth.employee = match[1];
+  }
+
+  function installAuthSniffer() {
+    // Ascolta le richieste che fa il portale per conoscere la sua chiave
+    // di accesso e il numero dipendente; non cambia nulla delle richieste.
+    try {
+      const proto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+      if (proto && !proto.__geoinroadHooked) {
+        const originalOpen = proto.open;
+        const originalSetHeader = proto.setRequestHeader;
+        proto.open = function (method, url) {
+          this.__geoinroadUrl = url;
+          noteAuthFromRequest(url, "");
+          return originalOpen.apply(this, arguments);
+        };
+        proto.setRequestHeader = function (name, value) {
+          if (/^authorization$/i.test(String(name))) noteAuthFromRequest(this.__geoinroadUrl, value);
+          return originalSetHeader.apply(this, arguments);
+        };
+        proto.__geoinroadHooked = true;
+      }
+      const originalFetch = window.fetch;
+      if (typeof originalFetch === "function" && !originalFetch.__geoinroadHooked) {
+        const hooked = function (input, init) {
+          try {
+            const url = typeof input === "string" ? input : (input && input.url) || "";
+            let auth = "";
+            const headers = (init && init.headers) || (input && input.headers);
+            if (headers) {
+              auth = typeof headers.get === "function"
+                ? headers.get("authorization") || ""
+                : headers.Authorization || headers.authorization || "";
+            }
+            noteAuthFromRequest(url, auth);
+          } catch (_) {}
+          return originalFetch.apply(this, arguments);
+        };
+        hooked.__geoinroadHooked = true;
+        portalAuth.rawFetch = originalFetch;
+        window.fetch = hooked;
+      }
+    } catch (_) {}
+  }
+
+  function storageKeyNames(store) {
+    const names = [];
+    try {
+      for (let index = 0; index < (store.length || 0); index++) {
+        const name = store.key(index);
+        if (name) names.push(name);
+      }
+    } catch (_) {}
+    return names;
+  }
+
+  function tokenFromValue(raw) {
+    const text = String(raw || "").trim().replace(/^"|"$/g, "");
+    if (/^(Bearer|Token|JWT)\s+\S+/i.test(text)) return text;
+    if (/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(text)) return "Bearer " + text;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        for (const key of ["token", "access_token", "accessToken", "jwt", "id_token"]) {
+          const nested = tokenFromValue(parsed[key]);
+          if (nested) return nested;
+        }
+      }
+    } catch (_) {}
+    return "";
+  }
+
+  function storedAuth() {
+    // Solo i NOMI delle chiavi finiscono nei report, mai i valori.
+    const result = { header: "", keys: [] };
+    const known = ["auth._token.local", "auth._token", "token", "access_token", "jwt"];
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      if (!store) continue;
+      const names = Array.from(new Set([...storageKeyNames(store), ...known]));
+      for (const name of names) {
+        if (!/token|auth|jwt|session/i.test(name)) continue;
+        let raw = null;
+        try { raw = store.getItem(name); } catch (_) {}
+        if (raw === null || raw === undefined) continue;
+        result.keys.push(name);
+        if (!result.header) result.header = tokenFromValue(raw);
+      }
+    }
+    try {
+      for (const part of String(document.cookie || "").split(";")) {
+        const [name, ...rest] = part.trim().split("=");
+        if (!name || !/token|auth|jwt/i.test(name)) continue;
+        result.keys.push("cookie:" + name);
+        if (!result.header) result.header = tokenFromValue(decodeURIComponent(rest.join("=")));
+      }
+    } catch (_) {}
+    result.keys = result.keys.slice(0, 12);
+    return result;
+  }
+
   async function waitForPortalApi(timeoutMs) {
-    const startedAt = Date.now();
-    for (;;) {
+    // Se in questa pagina lo strumento non c'era, non si riaspetta.
+    if (portalAuth.nuxtMissing) timeoutMs = 0;
+    // Si contano i tentativi (ogni 500 ms), non l'orologio.
+    for (let waited = 0; ; waited += 500) {
       const nuxt = window.$nuxt;
       const axios = nuxt && nuxt.$axios;
       if (axios && typeof axios.$get === "function") return axios;
-      if (Date.now() - startedAt >= timeoutMs) return null;
+      if (waited >= timeoutMs) {
+        portalAuth.nuxtMissing = true;
+        return null;
+      }
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
+  }
+
+  async function portalClient(debug) {
+    installAuthSniffer();
+    const axios = await waitForPortalApi(3000);
+    if (axios) {
+      debug.api_via = "nuxt";
+      return { get: (path) => axios.$get(path) };
+    }
+    if (typeof window.fetch !== "function") return null;
+    const stored = storedAuth();
+    debug.storage_keys = stored.keys;
+    async function get(path) {
+      // Prima la sola sessione (cookie), poi la chiave vista nelle
+      // richieste del portale, poi quella salvata dal portale.
+      const attempts = [["cookie", ""], ["sniffed", portalAuth.header], ["stored", stored.header]];
+      if (portalAuth.working) attempts.unshift(portalAuth.working);
+      const doFetch = portalAuth.rawFetch || window.fetch;
+      const tried = new Set();
+      let lastStatus = 0;
+      for (const [label, header] of attempts) {
+        if (label !== "cookie" && !header) continue;
+        if (tried.has(header)) continue;
+        tried.add(header);
+        const headers = { Accept: "application/json" };
+        if (header) headers.Authorization = header;
+        const response = await doFetch(path, { credentials: "include", headers });
+        lastStatus = response.status;
+        debug.api_status = response.status;
+        if (response.ok) {
+          portalAuth.working = [label, header];
+          debug.api_via = "fetch:" + label;
+          return response.json();
+        }
+        if (response.status !== 401 && response.status !== 403) break;
+      }
+      throw new Error("HTTP " + lastStatus);
+    }
+    return { get };
+  }
+
+  function portalEmployeeId(debug) {
+    try {
+      const employee = JSON.parse(localStorage.getItem("geoinroad_employee") || "{}");
+      if (employee && employee.id) {
+        debug.employee_source = "storage";
+        return String(employee.id);
+      }
+    } catch (error) {
+      debug.errors.push("employee parse: " + String(error).slice(0, 120));
+    }
+    if (portalAuth.employee) {
+      debug.employee_source = "requests";
+      return portalAuth.employee;
+    }
+    return "";
   }
 
   async function collectApiStats(range) {
@@ -848,23 +1033,14 @@
       errors: [],
     };
     const api = { debug, items: [], weekItems: [], routeRows: [], calendarOk: false };
-    // Lo strumento del portale (window.$nuxt) puo' non essere ancora
-    // pronto subito dopo un caricamento: si aspetta un po' invece di
-    // rinunciare al primo tentativo.
-    const axios = await waitForPortalApi(10000);
-    if (!axios) {
+    const client = await portalClient(debug);
+    if (!client) {
       debug.errors.push("portal api not ready");
       return api;
     }
     debug.api_available = true;
 
-    let employee = {};
-    try {
-      employee = JSON.parse(localStorage.getItem("geoinroad_employee") || "{}");
-    } catch (error) {
-      debug.errors.push("employee parse: " + String(error).slice(0, 120));
-    }
-    const employeeId = employee.id;
+    const employeeId = portalEmployeeId(debug);
     debug.employee_id = employeeId || "";
     if (!employeeId) {
       debug.errors.push("missing employee id");
@@ -872,7 +1048,7 @@
     }
 
     async function fetchCalendar(fromDay, toDay) {
-      const payload = await axios.$get(
+      const payload = await client.get(
         "/geoinroad_api/employees/driver_calendar?from=" +
           encodeURIComponent(fromDay) +
           "&to=" +
@@ -928,7 +1104,7 @@
       const batch = routeDays.slice(cursor, cursor + 6);
       const batchResults = await Promise.all(batch.map(async (day) => {
         try {
-          const routePayload = await axios.$get(
+          const routePayload = await client.get(
             "/geoinroad_api/planner/route?day=" +
               encodeURIComponent(day) +
               "&employee=" +
@@ -1394,6 +1570,8 @@
     // Per capire dai report perche' un mese non arriva.
     merged.debug.api_ready = !!api.debug.api_available;
     merged.debug.api_errors = (api.debug.errors || []).slice(0, 5);
+    merged.debug.api_via = api.debug.api_via || "";
+    merged.debug.api_status = api.debug.api_status || 0;
     // Con il calendario API letto il periodo e' completo: il salvataggio
     // puo' ripulire le ore vecchie (anche errate) dei giorni del periodo.
     if (api.calendarOk) merged.sync_range = { from, to };
@@ -1409,6 +1587,8 @@
     learnDayTypes,
     resolveDayType,
     findPreviousWeekControl,
+    installAuthSniffer,
+    portalAuth,
   };
   window.GeoinroadApp.collectStats = async function (options = {}) {
     try {
@@ -1446,6 +1626,8 @@
       emit(statsPrefix, fallback);
     }
   };
+
+  installAuthSniffer();
 
   try {
     scheduleAutoLogin();

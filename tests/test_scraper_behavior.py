@@ -74,6 +74,27 @@ class ScraperBehaviorTest(unittest.TestCase):
         # Riposo: 0 ore anche se il portale scrive un orario.
         self.assertEqual(rows["2025-07-06"], ["RC", "0", "table"])
 
+    def test_without_nuxt_the_portal_is_called_directly_with_the_session(self):
+        direct = self.results["direct_cookie"]
+        self.assertEqual(direct["sync_range"], {"from": "2026-08-01", "to": "2026-08-31"})
+        self.assertEqual(direct["via"], "fetch:cookie")
+        # Le ferie di agosto arrivano giuste anche senza lo strumento.
+        self.assertEqual(direct["rows"], [["F", "8.00"]])
+        # Solo indirizzi del portale stesso, con la sessione gia' aperta.
+        self.assertTrue(direct["relative_urls"])
+        self.assertEqual(direct["credentials"], ["include"])
+
+    def test_portal_access_key_is_used_but_never_reported(self):
+        direct = self.results["direct_token"]
+        self.assertEqual(direct["sync_range"], {"from": "2026-08-01", "to": "2026-08-31"})
+        self.assertEqual(direct["via"], "fetch:stored")
+        # Numero dipendente preso dalle richieste del portale.
+        self.assertEqual(direct["employee"], "2460")
+        self.assertTrue(direct["employee_in_urls"])
+        # Nei report solo il nome della chiave, mai il valore.
+        self.assertTrue(direct["key_names"])
+        self.assertFalse(direct["secret_leaked"])
+
     def test_default_hours_are_counted_once_per_day(self):
         self.assertEqual(self.results["default_rows_per_day"], 1)
 
