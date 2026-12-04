@@ -42,6 +42,7 @@ from services.bug_report import (
     build_whatsapp_report_url,
     clear_saved_reports,
     list_saved_reports,
+    redact_personal_data,
     save_report,
 )
 from services.js_bridge import build_auto_login_script, is_portal_url
@@ -721,6 +722,8 @@ def main(page: ft.Page):
                 for item in (state.timelog_daily_totals or [])
             ],
         }
+        # Prima di salvarla o inviarla: niente nome ne' numero dipendente.
+        report = redact_personal_data(report)
         report["report_id"] = build_report_id(report)
         state.last_report = report
         state.last_report_id = report["report_id"]

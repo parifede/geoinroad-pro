@@ -49,7 +49,7 @@ I nomi delle voci cambiano un po' da telefono a telefono.
 
 Menu rapido → **Log out**: cancella dal telefono credenziali, statistiche e cifre della stima.
 
-La **segnalazione bug** parte solo se la invii tu su WhatsApp. Contiene dati tecnici (versione dell'app, pagina aperta, un breve estratto del testo della pagina, dove può comparire il tuo nome) e le ore e i tipi di giornata del periodo che stai guardando. Non contiene mai la password.
+La **segnalazione bug** parte solo se la invii tu su WhatsApp. Contiene dati tecnici (versione dell'app, pagina aperta, stato dello storico) e le ore e i tipi di giornata del periodo che stai guardando. Non contiene mai la password, il tuo nome o il tuo numero dipendente: vengono tolti prima dell'invio.
 
 ---
 
@@ -166,7 +166,7 @@ note nelle librerie).
 | M3 Autenticazione | Con il blocco schermo attivo, all'apertura servono impronta o PIN. Se cambiano le impronte, la chiave si annulla e la password va reinserita. | ✅ |
 | M4 Validazione di input e output | Utente e password entrano nello script del portale con una codifica sicura: virgolette o caratteri strani non possono "uscire" dal testo. Query al database solo con parametri. | ✅ corretto in questa revisione |
 | M5 Comunicazione | L'app scambia dati solo con il portale `geoinroad.dimetior.com`, sempre in HTTPS. | ✅ |
-| M6 Privacy | Nessun server dell'app: i dati restano sul telefono. La segnalazione bug parte solo se la invii tu e non contiene mai la password. | ✅ |
+| M6 Privacy | Nessun server dell'app: i dati restano sul telefono. La segnalazione bug parte solo se la invii tu e non contiene mai password, nome o numero dipendente. | ✅ corretto in questa revisione |
 | M7 Protezione del file APK | Nessuna protezione contro chi modifica l'APK (offuscamento, anti-manomissione). Accettato: app non ufficiale, distribuita solo dalle Releases di questo repository. | ⚠️ accettato |
 | M8 Configurazione | Backup di Android disattivato: credenziali e dati non finiscono nel cloud. Lo script con le credenziali gira **solo** sulle pagine `https://geoinroad.dimetior.com`, mai su siti esterni aperti da un link. | ✅ corretto in questa revisione |
 | M9 Archiviazione dei dati | Al logout si cancellano credenziali, storico, cifre della stima e segnalazioni salvate. | ✅ corretto in questa revisione |
@@ -185,21 +185,22 @@ note nelle librerie).
 3. **Codifica di utente e password.** I valori venivano inseriti nello script
    uno dopo l'altro: un testo particolare in uno poteva disturbare l'altro.
    Ora vengono inseriti in un solo passaggio.
+4. **Nome e numero dipendente nella segnalazione bug.** La segnalazione
+   conteneva un estratto della pagina del portale (con il nome) e il numero
+   dipendente. Ora vengono tolti prima di salvarla o inviarla.
 
 ### Limiti noti, accettati
 
 - Lo storico delle ore è salvato sul telefono in un database **non cifrato**,
   nella cartella privata dell'app. Non contiene password, ma ore e tipi di
-  giornata.
-- La segnalazione bug contiene un breve estratto della pagina del portale,
-  dove può comparire il proprio nome.
+  giornata. La cifratura è prevista per la versione 1.5.
 - Alcune cose si possono verificare solo su un telefono vero (impronta,
   aggiornamento, rete assente): si fanno a mano prima di ogni release, con la
   lista qui sotto.
 
 ### Test
 
-- **157 test automatici**, che girano a ogni modifica e prima di ogni build.
+- **159 test automatici**, che girano a ogni modifica e prima di ogni build.
   Coprono credenziali e migrazione, sigle e ore di ogni tipo di giornata,
   storico, stima, tasto back e controlli di sicurezza. I 3 test "saltati"
   richiedono la build dell'APK e girano solo lì.
@@ -221,6 +222,23 @@ bandit -r main.py app_config.py app_state.py services views
 ```bash
 pip-audit -r requirements.txt
 ```
+
+## Idee per la 1.5
+
+Rimaste fuori dalla 1.4 di proposito. Nessuna è ancora decisa.
+
+- **Cifratura dello storico delle ore** (da valutare): database cifrato
+  (per esempio SQLCipher) con la chiave nel vault di Android, come le
+  credenziali. Va gestito il passaggio per chi ha già lo storico.
+- **Stima del netto**, come i calcolatori dal RAL: contributi, IRPEF,
+  detrazioni, addizionali.
+- **Malattia al 70%** nella stima, invece che contata piena.
+- **Calendario del portale aperto alla data giusta**, invece di andare
+  indietro una settimana alla volta (per il tasto aggiorna sui periodi vecchi).
+- **Avviso nei report** quando la pagina del portale e i suoi dati non sono
+  d'accordo su un giorno recente (per accorgersi se il portale cambia).
+- **Controllo nel workflow** che il tag della release coincida con la
+  versione dell'app, e che inizi con la `v` minuscola.
 
 ## Note
 

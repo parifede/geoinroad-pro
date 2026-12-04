@@ -115,3 +115,57 @@ class RepositoryHygieneTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BugReportPrivacyTest(unittest.TestCase):
+    """MASVS-PRIVACY-1: la segnalazione non porta nome ne' numero dipendente."""
+
+    def test_name_and_employee_number_are_removed_everywhere(self):
+        from services.bug_report import redact_personal_data
+
+        inner = {
+            "debug": {
+                "text_sample": "Mario R.\nDRIVER\nDATA:\nM\nMalattia",
+                "api_debugs": [{
+                    "employee_id": "2460",
+                    "calendar_samples": [json.dumps({"employee_id": 2460, "day": "2026-03-31"})],
+                }],
+            },
+            "rows": [{"raw": "LUN 31 \nS\nPresente\n(HPI7)", "value": "8.92"}],
+        }
+        report = {
+            "last_console_message": "GEOINROAD_APP::STATS::" + json.dumps(inner),
+            "last_stats_debug": {
+                "text_sample": "Mario R.\nDRIVER",
+                "expanded_fetches": [{"url": "/geoinroad_api/planner/route?day=2026-09-01&employee=2460"}],
+            },
+            "daily_totals": [{"day": "2026-03-31", "h": 8.92, "s": "lavorato"}],
+        }
+
+        cleaned = redact_personal_data(report)
+        text = json.dumps(cleaned, ensure_ascii=False)
+
+        self.assertNotIn("Mario", text)
+        self.assertNotIn("2460", text)
+        # Quello che serve alla diagnosi resta.
+        self.assertIn("Presente", text)
+        self.assertIn("8.92", text)
+        self.assertEqual(cleaned["daily_totals"], report["daily_totals"])
+        # Il messaggio dello script resta JSON leggibile.
+        message = cleaned["last_console_message"]
+        parsed = json.loads(message[len("GEOINROAD_APP::STATS::"):])
+        self.assertEqual(parsed["debug"]["text_sample"], "[rimosso]")
+        # Il report originale non viene modificato.
+        self.assertIn("Mario", report["last_stats_debug"]["text_sample"])
+
+    def test_bug_report_is_redacted_before_saving_or_sending(self):
+        source = Path("main.py").read_text(encoding="utf-8")
+        body = re.search(
+            r"async def report_bug\(\) -> None:\n(?P<body>.*?)(?=\n    async def )",
+            source,
+            flags=re.S,
+        ).group("body")
+        self.assertLess(
+            body.index("report = redact_personal_data(report)"),
+            body.index("save_report("),
+        )

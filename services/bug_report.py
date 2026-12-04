@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -18,6 +19,39 @@ def build_whatsapp_report_url(number: str, report_text: str) -> str:
     if not normalized:
         return ""
     return f"https://wa.me/{normalized}?text={quote(report_text)}"
+
+
+REDACTED = "[rimosso]"
+
+# Estratto del testo della pagina del portale: in cima c'e' il nome del
+# driver. Nei report non serve: si toglie, anche dentro i testi JSON.
+_TEXT_SAMPLE_IN_TEXT = re.compile(r'(\\?"text_sample\\?"\s*:\s*)\\?"(?:[^"\\]|\\.)*?\\?"(?=\s*[,}])')
+# Numero dipendente: "employee=2460", "employee_id": 2460, anche con
+# virgolette protette dentro testi JSON annidati.
+_EMPLOYEE_IN_TEXT = re.compile(r'(employee(?:_id)?(?:\\*")?\s*[:=]\s*\\*"?)\d+')
+_PERSONAL_KEYS = {"text_sample": REDACTED, "employee_id": "***"}
+
+
+def _redact_text(text: str) -> str:
+    text = _TEXT_SAMPLE_IN_TEXT.sub(lambda m: m.group(1) + '"' + REDACTED + '"', text)
+    return _EMPLOYEE_IN_TEXT.sub(lambda m: m.group(1) + "***", text)
+
+
+def redact_personal_data(value):
+    """Copia del report senza nome (estratto pagina) e numero dipendente.
+
+    Le ore, le sigle e i dati tecnici restano: servono alla diagnosi.
+    """
+    if isinstance(value, dict):
+        return {
+            key: (_PERSONAL_KEYS[key] if key in _PERSONAL_KEYS else redact_personal_data(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact_personal_data(item) for item in value]
+    if isinstance(value, str):
+        return _redact_text(value)
+    return value
 
 
 def build_report_id(report: dict) -> str:
