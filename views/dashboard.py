@@ -273,9 +273,16 @@ def _period_nav(
 
 
 def _sync_status(state: AppState) -> ft.Control:
-    # La sincronizzazione chiesta dall'utente ha la precedenza sulla riga
-    # dello storico che si scarica in background.
-    message = state.dashboard_status or state.history_status
+    # Priorita': sincronizzazione chiesta dall'utente, poi l'avviso senza
+    # connessione, poi la riga dello storico in background. La rotellina
+    # gira solo quando qualcosa si sta davvero scaricando.
+    message = state.dashboard_status or state.connection_status or state.history_status
+    if state.dashboard_status:
+        downloading = state.sync_in_progress
+    elif state.connection_status:
+        downloading = False
+    else:
+        downloading = state.history_running
     return ft.Container(
         padding=ft.padding.symmetric(horizontal=16, vertical=2),
         visible=bool(message),
@@ -288,7 +295,7 @@ def _sync_status(state: AppState) -> ft.Control:
                     height=12,
                     stroke_width=2,
                     color=_ACCENT,
-                    visible=bool(state.dashboard_status) or state.history_running,
+                    visible=downloading,
                 ),
                 ft.Text(
                     message,

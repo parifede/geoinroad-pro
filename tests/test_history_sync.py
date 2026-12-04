@@ -66,6 +66,18 @@ class HistoryPlanTest(unittest.TestCase):
 
     def test_only_month_errors_count_as_failures(self):
         self.assertTrue(failure_is_month_specific(_MONTH_ERROR))
+        self.assertTrue(failure_is_month_specific(
+            {"debug": {"api_ready": True, "api_errors": ["calendar api: Error: Request failed with status code 404"]}}
+        ))
+        # Rete che cade con il portale gia' caricato: errori immediati, non
+        # colpa del mese.
+        for network_error in ("calendar api: TypeError: Failed to fetch",
+                              "calendar api: TypeError: NetworkError when attempting to fetch resource.",
+                              "calendar api: Error: Network Error",
+                              "calendar api: SyntaxError: Unexpected token <"):
+            self.assertFalse(failure_is_month_specific(
+                {"debug": {"api_ready": True, "api_errors": [network_error]}}
+            ), network_error)
         self.assertFalse(failure_is_month_specific({}))
         self.assertFalse(failure_is_month_specific({"debug": {"api_ready": False}}))
         self.assertFalse(failure_is_month_specific(
@@ -239,7 +251,9 @@ class HistoryRunTest(unittest.IsolatedAsyncioTestCase):
     async def test_portal_unreachable_never_marks_months_unavailable(self):
         # Come nella rc2: l'app non riusciva a parlare col portale. Dopo
         # tante aperture nessun mese deve risultare "non disponibile".
-        for failure in ({}, {"debug": {"api_ready": False}},
+        network_down = {"debug": {"api_ready": True,
+                                  "api_errors": ["calendar api: TypeError: Failed to fetch"]}}
+        for failure in ({}, {"debug": {"api_ready": False}}, network_down,
                         {"debug": {"api_ready": True, "api_errors": ["calendar api: Error: HTTP 401"]}}):
             portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10"] * 10, failure=failure)
             for _ in range(4):

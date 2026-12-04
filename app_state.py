@@ -111,6 +111,14 @@ class AppState:
     # in SQLite (tabella history_months).
     synced_periods: set = field(default_factory=set)
     history_running: bool = False
+    # Storico fermo perche' il portale non risponde: si riprova da solo.
+    history_paused: bool = False
+    # Sincronizzazione chiesta col tasto, in attesa di risposta.
+    sync_in_progress: bool = False
+    sync_token: int = 0
+    # Avviso "senza connessione" nelle statistiche, vuoto se tutto ok.
+    connection_status: str = ""
+    watchdog_running: bool = False
     # EarningsSettings dell'account (paga, diaria, ore di contratto) o None.
     earnings_settings: object = None
     history_status: str = ""

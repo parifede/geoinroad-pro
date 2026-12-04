@@ -5,6 +5,7 @@ Funzioni pure: decidono quale mese scaricare e quando fermarsi. Lo stato
 dove ci si era fermati e i mesi passati non si riscaricano piu'.
 """
 
+import re
 from datetime import date, timedelta
 
 MONTH_DONE = "done"
@@ -88,24 +89,31 @@ def failed_status(previous: str | None) -> str:
     return f"{_FAILED_PREFIX}{count}"
 
 
-_SYSTEMIC_ERRORS = ("not ready", "HTTP 401", "HTTP 403")
+# Codice di errore HTTP scritto dallo script ("HTTP 500") o da axios
+# ("status code 500").
+_HTTP_CODE = re.compile(r"(?:HTTP|status code)\s+(\d{3})")
+# Accesso negato: vale per tutti i mesi, non e' colpa del mese.
+_SYSTEMIC_HTTP_CODES = {401, 403}
 
 
 def failure_is_month_specific(payload: dict) -> bool:
-    """True solo se il portale ha risposto con un errore per quel mese.
+    """True solo se il portale ha risposto con un codice di errore per quel mese.
 
-    Nessuna risposta, portale non pronto o accesso negato valgono per tutti
-    i mesi: non sono colpa del mese e non devono farlo saltare.
+    Tutto il resto vale per tutti i mesi e non deve far saltare il mese:
+    nessuna risposta, portale non pronto, rete assente ("Failed to fetch",
+    "NetworkError"...), accesso negato (401/403).
     """
     if not payload:
         return False
     debug = payload.get("debug") or {}
     if debug.get("api_ready") is False:
         return False
-    errors = [str(error) for error in debug.get("api_errors") or [] if error]
-    if not errors:
-        return False
-    return not any(marker in error for error in errors for marker in _SYSTEMIC_ERRORS)
+    codes = [
+        int(match.group(1))
+        for error in debug.get("api_errors") or []
+        for match in _HTTP_CODE.finditer(str(error))
+    ]
+    return any(code >= 400 and code not in _SYSTEMIC_HTTP_CODES for code in codes)
 
 
 def failure_reason(payload: dict) -> str:
@@ -166,6 +174,10 @@ def month_label(key: str) -> str:
     return f"{months[month - 1]} {year}"
 
 
+HISTORY_PAUSED_MESSAGE = (
+    "Storico in pausa: il portale non risponde. Riprovo da solo ogni minuto."
+)
+
 HISTORY_COMPLETE = "complete"
 HISTORY_PAUSED = "paused"
 HISTORY_STOPPED = "stopped"
@@ -219,10 +231,7 @@ async def run_history(
                 if status == MONTH_UNAVAILABLE:
                     failures = 0
                     continue
-            set_status(
-                "Storico in pausa: il portale non risponde, riprovo alla "
-                "prossima apertura."
-            )
+            set_status(HISTORY_PAUSED_MESSAGE)
             return HISTORY_PAUSED
         failures = 0
         await mark_month(month, MONTH_EMPTY if payload_is_empty(payload) else MONTH_DONE)

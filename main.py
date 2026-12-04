@@ -30,6 +30,7 @@ from services.earnings import (
     settings_to_json,
 )
 from services.history_sync import (
+    HISTORY_PAUSED,
     HISTORY_RULES_VERSION,
     month_bounds,
     payload_is_complete,
@@ -57,8 +58,18 @@ from views.web_view import build_web_view
 # quanti errori di fila prima di rimandare alla prossima apertura.
 _HISTORY_PAUSE_SECONDS = 2.0
 _HISTORY_RETRY_SECONDS = 10.0
-_HISTORY_MONTH_TIMEOUT_SECONDS = 240.0
+_HISTORY_MONTH_TIMEOUT_SECONDS = 90.0
+# Controllo della connessione mentre l'app e' aperta, e tempo massimo per
+# una sincronizzazione chiesta col tasto.
+_WATCHDOG_SECONDS = 60.0
+_SYNC_TIMEOUT_SECONDS = 120.0
 _HISTORY_MAX_FAILURES = 2
+
+OFFLINE_MESSAGE = (
+    "Senza connessione: vedi i dati salvati sul telefono. Si aggiorna da "
+    "solo quando torna la rete."
+)
+SYNC_FAILED_MESSAGE = "Aggiornamento non riuscito: controlla la connessione e riprova."
 
 # Statistiche aperte quando il portale nel diario non e' ancora pronto.
 SYNC_NOT_READY_MESSAGE = (
@@ -184,6 +195,60 @@ def main(page: ft.Page):
             )
         state.webview_ready = True
         set_web_status("WebView pronta. In attesa delle fasi di auto-login e scraping.")
+        if state.session_unlocked:
+            page.run_task(connection_watchdog)
+
+    async def portal_bridge_ready() -> bool:
+        if state.webview_ref.current is None:
+            return False
+        try:
+            result = await state.webview_ref.current.run_javascript(
+                "(function(){return window.GeoinroadApp&&window.GeoinroadApp.collectStats?'ok':'missing';})()"
+            )
+        except Exception:
+            return False
+        return "ok" in str(result)
+
+    def set_connection_status(message: str) -> None:
+        if state.connection_status == message:
+            return
+        state.connection_status = message
+        if page.route == ROUTE_DASHBOARD:
+            show_dashboard_over_live_webview()
+
+    async def connection_watchdog() -> None:
+        """Mentre l'app e' aperta, ogni minuto: se il portale non c'e' (rete
+        assente all'apertura) lo ricarica; se lo storico era in pausa, lo fa
+        ripartire. Cosi' quando torna la rete riparte tutto da solo."""
+        if state.watchdog_running:
+            return
+        state.watchdog_running = True
+        missing_checks = 0
+        try:
+            while state.session_unlocked:
+                await asyncio.sleep(_WATCHDOG_SECONDS)
+                if not state.session_unlocked:
+                    break
+                if not webview_is_live():
+                    continue
+                if not await portal_bridge_ready():
+                    missing_checks += 1
+                    set_connection_status(OFFLINE_MESSAGE)
+                    if missing_checks >= 2:
+                        missing_checks = 0
+                        try:
+                            await refresh_webview()
+                        except Exception as exc:
+                            set_web_status(f"Ricarica non riuscita: {exc}")
+                    continue
+                missing_checks = 0
+                set_connection_status("")
+                if not state.background_stats_started:
+                    page.run_task(start_background_stats_sync)
+                elif state.history_paused and not state.history_running:
+                    page.run_task(run_history_sync)
+        finally:
+            state.watchdog_running = False
 
     async def refresh_timelog_data() -> None:
         await ensure_timelog_repository()
@@ -418,6 +483,8 @@ def main(page: ft.Page):
             state.scraped_stats = payload or {}
             await open_dashboard_fast()
             return
+        # Risposta arrivata: la sincronizzazione chiesta col tasto e' finita.
+        state.sync_in_progress = False
         state.dashboard_status = ""
         if not payload or not payload.get("rows"):
             set_web_status("Nessun dato lavoro rilevato nella pagina corrente.")
@@ -556,7 +623,7 @@ def main(page: ft.Page):
             await repository.reset_history_if_outdated(
                 account_id=account, version=HISTORY_RULES_VERSION
             )
-            await run_history(
+            result = await run_history(
                 today=date.today,
                 fetch_months=fetch_months,
                 collect_month=lambda month: collect_history_month(account, month),
@@ -569,7 +636,10 @@ def main(page: ft.Page):
                 max_failures=_HISTORY_MAX_FAILURES,
                 report_failure=report_failure,
             )
+            # In pausa: il controllo di ogni minuto lo fa ripartire.
+            state.history_paused = result == HISTORY_PAUSED
         except Exception as exc:
+            state.history_paused = True
             set_history_status(f"Storico in pausa: {exc}")
         finally:
             state.history_running = False
@@ -604,11 +674,14 @@ def main(page: ft.Page):
                 )
                 if "missing" in str(result):
                     set_web_status("Bridge statistiche non pronto, apro i dati locali.")
+                    state.sync_in_progress = False
                     state.dashboard_status = SYNC_NOT_READY_MESSAGE
             except RuntimeError as exc:
                 set_web_status(f"WebView non disponibile, apro le statistiche locali: {exc}")
+                state.sync_in_progress = False
                 state.dashboard_status = ""
         else:
+            state.sync_in_progress = False
             state.dashboard_status = SYNC_NOT_READY_MESSAGE
         await open_dashboard_fast()
 
@@ -622,9 +695,21 @@ def main(page: ft.Page):
             f"Sincronizzazione {start.strftime('%d/%m')} – {end.strftime('%d/%m')} "
             "dal portale in corso..."
         )
+        state.sync_in_progress = True
+        state.sync_token += 1
+        page.run_task(sync_timeout_guard, state.sync_token)
         if page.route == ROUTE_DASHBOARD:
             show_dashboard_over_live_webview()
         await request_work_stats(start.isoformat(), end.isoformat())
+
+    async def sync_timeout_guard(token: int) -> None:
+        # Niente attese infinite: dopo 2 minuti senza risposta ci si ferma.
+        await asyncio.sleep(_SYNC_TIMEOUT_SECONDS)
+        if state.sync_in_progress and state.sync_token == token:
+            state.sync_in_progress = False
+            state.dashboard_status = SYNC_FAILED_MESSAGE
+            if page.route == ROUTE_DASHBOARD:
+                show_dashboard_over_live_webview()
 
     def maybe_sync_empty_period() -> None:
         if any(
