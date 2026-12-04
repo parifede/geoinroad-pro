@@ -250,6 +250,12 @@ Rimaste fuori dalla 1.4 di proposito. Nessuna è ancora decisa.
 - **Malattia al 70%** nella stima, invece che contata piena.
 - **Calendario del portale aperto alla data giusta**, invece di andare
   indietro una settimana alla volta (per il tasto aggiorna sui periodi vecchi).
+- **Ripartenza automatica quando torna la rete**: nella 1.4 c'è un controllo
+  ogni minuto, ma sul telefono non fa ripartire l'app se la rete torna con
+  l'app aperta (bisogna riaprirla). Sospetto: la domanda alla pagina del
+  portale resta appesa quando la pagina non si è caricata. Da fare: tempo
+  massimo di attesa sulla domanda e stato del controllo nella segnalazione
+  bug, per vedere dove si blocca.
 - **Avviso nei report** quando la pagina del portale e i suoi dati non sono
   d'accordo su un giorno recente (per accorgersi se il portale cambia).
 - **Controllo nel workflow** che il tag della release coincida con la

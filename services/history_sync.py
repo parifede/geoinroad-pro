@@ -175,7 +175,8 @@ def month_label(key: str) -> str:
 
 
 HISTORY_PAUSED_MESSAGE = (
-    "Storico in pausa: il portale non risponde. Riprovo da solo ogni minuto."
+    "Storico in pausa: il portale non risponde. Riprende quando torna la "
+    "rete; se non riparte, riapri l'app."
 )
 
 HISTORY_COMPLETE = "complete"

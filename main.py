@@ -66,8 +66,8 @@ _SYNC_TIMEOUT_SECONDS = 120.0
 _HISTORY_MAX_FAILURES = 2
 
 OFFLINE_MESSAGE = (
-    "Senza connessione: vedi i dati salvati sul telefono. Si aggiorna da "
-    "solo quando torna la rete."
+    "Senza connessione: vedi i dati salvati sul telefono. Quando torna la "
+    "rete, se non si aggiorna, riapri l'app."
 )
 SYNC_FAILED_MESSAGE = "Aggiornamento non riuscito: controlla la connessione e riprova."
 
