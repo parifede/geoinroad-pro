@@ -13,8 +13,8 @@ class VersionTest(unittest.TestCase):
             pyproject = tomllib.load(handle)
         self.assertEqual(pyproject["project"]["version"], APP_VERSION)
 
-    def test_version_is_1_4_0(self):
-        self.assertEqual(APP_VERSION, "1.4.0")
+    def test_version_is_1_4_1(self):
+        self.assertEqual(APP_VERSION, "1.4.1")
 
 
 if __name__ == "__main__":

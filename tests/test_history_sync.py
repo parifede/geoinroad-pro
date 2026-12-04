@@ -1,4 +1,6 @@
+import asyncio
 import tempfile
+import time
 import unittest
 from datetime import date
 from pathlib import Path
@@ -21,6 +23,7 @@ from services.history_sync import (
     next_history_month,
     payload_is_complete,
     payload_is_empty,
+    wakeable_sleep,
 )
 from services.timelog_repository import TimelogRepository
 
@@ -133,6 +136,7 @@ class _FakePortal:
         self.first_worked_month = first_worked_month
         self.failing = list(failing)
         self.failure = failure
+        self.sleeps = []
         self.saved = {}
         self.requested = []
         self.statuses = []
@@ -154,7 +158,8 @@ class _FakePortal:
     def is_active(self):
         return self.active
 
-    async def sleep(self, _seconds):
+    async def sleep(self, seconds):
+        self.sleeps.append(seconds)
         return None
 
     async def run(self, today=_TODAY):
@@ -167,6 +172,51 @@ class _FakePortal:
             set_status=self.statuses.append,
             sleep=self.sleep,
         )
+
+
+class SyncButtonWakesHistoryTest(unittest.IsolatedAsyncioTestCase):
+    """La rotellina sveglia lo storico che aspetta la rete."""
+
+    async def test_the_wait_ends_early_when_woken(self):
+        wake = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.05, wake.set)
+        started = time.monotonic()
+
+        self.assertTrue(await wakeable_sleep(wake, 30.0))
+
+        self.assertLess(time.monotonic() - started, 5.0)
+        # Sveglia usata: la prossima attesa e' di nuovo piena.
+        self.assertFalse(wake.is_set())
+        self.assertFalse(await wakeable_sleep(wake, 0.01))
+
+    async def test_history_waiting_for_the_network_retries_at_once(self):
+        network_down = {"debug": {"api_ready": True,
+                                  "api_errors": ["calendar api: TypeError: Failed to fetch"]}}
+        portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10"] * 2,
+                             failure=network_down)
+        wake = asyncio.Event()
+        # Due tentativi falliti per la rete, poi attesa di 10 minuti... ma
+        # dopo un attimo il portale risponde alla rotellina.
+        asyncio.get_running_loop().call_later(0.1, wake.set)
+        started = time.monotonic()
+
+        result = await run_history(
+            today=lambda: _TODAY,
+            fetch_months=portal.fetch_months,
+            collect_month=portal.collect_month,
+            mark_month=portal.mark_month,
+            is_active=portal.is_active,
+            set_status=portal.statuses.append,
+            sleep=lambda seconds: wakeable_sleep(wake, seconds),
+            pause_seconds=0.0,
+            network_delays=(600.0,),
+        )
+
+        self.assertEqual(result, HISTORY_COMPLETE)
+        self.assertLess(time.monotonic() - started, 5.0)
+        self.assertEqual(portal.requested[:3], ["2026-10"] * 3)
+        self.assertEqual(portal.saved["2026-10"], MONTH_DONE)
+        self.assertTrue(any("riprovo da solo tra 600 secondi" in s for s in portal.statuses))
 
 
 class HistoryRunTest(unittest.IsolatedAsyncioTestCase):
@@ -217,52 +267,71 @@ class HistoryRunTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(done_before & set(portal.requested))
         self.assertEqual(portal.requested[0], "2026-09")
 
-    async def test_a_failed_month_is_retried_then_paused_without_marking_it_done(self):
-        portal = _FakePortal(first_worked_month="2026-01", failing=["2026-10", "2026-10"])
 
-        self.assertEqual(await portal.run(), HISTORY_PAUSED)
 
-        self.assertEqual(portal.requested, ["2026-10", "2026-10"])
-        # Non e' "fatto": resta da riprovare, con il conto delle aperture.
-        self.assertEqual(portal.saved, {"2026-10": "failed1"})
-        self.assertIn("pausa", portal.statuses[-1])
 
-    async def test_a_month_failing_at_three_openings_is_skipped(self):
-        portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10"] * 6)
 
-        self.assertEqual(await portal.run(), HISTORY_PAUSED)
-        self.assertEqual(await portal.run(), HISTORY_PAUSED)
-        # Terza apertura: ottobre diventa "non disponibile" e si prosegue.
-        self.assertEqual(await portal.run(), HISTORY_COMPLETE)
-
-        self.assertEqual(portal.saved["2026-10"], MONTH_UNAVAILABLE)
-        self.assertEqual(portal.saved["2026-09"], MONTH_DONE)
-
-    async def test_a_failed_month_is_retried_at_the_next_opening(self):
-        portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10", "2026-10"])
-        await portal.run()
-        portal.requested.clear()
+    async def test_a_bad_month_goes_in_the_bag_and_the_others_continue(self):
+        portal = _FakePortal(first_worked_month="2026-08", failing=["2026-10", "2026-10"])
 
         self.assertEqual(await portal.run(), HISTORY_COMPLETE)
 
-        self.assertEqual(portal.requested[0], "2026-10")
+        # Ottobre fallisce: messo da parte, si va avanti con settembre e
+        # prima di ogni mese nuovo si riprova ottobre, finche' arriva.
+        self.assertEqual(portal.requested[:4], ["2026-10", "2026-10", "2026-09", "2026-10"])
         self.assertEqual(portal.saved["2026-10"], MONTH_DONE)
+        self.assertEqual(portal.saved["2026-09"], MONTH_DONE)
+        self.assertFalse(any("pausa" in s for s in portal.statuses))
+        self.assertFalse([v for v in portal.saved.values() if v.startswith("failed")])
 
-    async def test_portal_unreachable_never_marks_months_unavailable(self):
-        # Come nella rc2: l'app non riusciva a parlare col portale. Dopo
-        # tante aperture nessun mese deve risultare "non disponibile".
+    async def test_a_month_that_never_arrives_is_retried_until_it_does(self):
+        # Nessun limite di tentativi: i mesi sono quelli, prima o poi
+        # arrivano. Intanto lo storico va fino in fondo.
+        portal = _FakePortal(first_worked_month="2026-08", failing=["2026-10"] * 40)
+
+        self.assertEqual(await portal.run(), HISTORY_COMPLETE)
+
+        self.assertEqual(portal.saved["2026-10"], MONTH_DONE)
+        first_done_october = len(portal.requested) - 1 - portal.requested[::-1].index("2026-10")
+        self.assertLess(portal.requested.index("2025-08"), first_done_october)
+        self.assertTrue(any("mesi da riprovare" in s for s in portal.statuses))
+
+    async def test_without_network_it_waits_instead_of_running_through_months(self):
         network_down = {"debug": {"api_ready": True,
                                   "api_errors": ["calendar api: TypeError: Failed to fetch"]}}
         for failure in ({}, {"debug": {"api_ready": False}}, network_down,
                         {"debug": {"api_ready": True, "api_errors": ["calendar api: Error: HTTP 401"]}}):
-            portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10"] * 10, failure=failure)
-            for _ in range(4):
-                self.assertEqual(await portal.run(), HISTORY_PAUSED)
-            self.assertEqual(portal.saved, {})
+            portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10"] * 6, failure=failure)
 
-        # Quando il portale torna a rispondere, ottobre arriva.
+            # Torna la rete dopo 6 tentativi: tutto riparte senza riaprire.
+            self.assertEqual(await portal.run(), HISTORY_COMPLETE)
+
+            # Finche' la rete manca si prova solo ottobre, aspettando sempre di piu'.
+            self.assertEqual(portal.requested[:7], ["2026-10"] * 7)
+            self.assertEqual(portal.sleeps[:5], [10.0, 30.0, 60.0, 120.0, 120.0])
+            self.assertEqual(portal.saved["2026-10"], MONTH_DONE)
+            self.assertFalse([v for v in portal.saved.values() if v.startswith("failed")])
+            self.assertTrue(any("riprovo da solo tra 120 secondi" in s for s in portal.statuses))
+            self.assertFalse(any("pausa" in s for s in portal.statuses))
+
+    async def test_a_month_left_in_the_bag_is_retried_at_the_next_opening(self):
+        portal = _FakePortal(first_worked_month="2026-09", failing=["2026-10"] * 3)
+        calls = {"n": 0}
+
+        def close_soon():
+            calls["n"] += 1
+            return calls["n"] <= 4
+
+        portal.is_active = close_soon
+        self.assertEqual(await portal.run(), HISTORY_STOPPED)
+        # Ottobre non e' arrivato e non e' segnato: resta da scaricare.
+        self.assertNotIn("2026-10", portal.saved)
+
+        portal.is_active = lambda: True
         portal.failing.clear()
+        portal.requested.clear()
         self.assertEqual(await portal.run(), HISTORY_COMPLETE)
+        self.assertEqual(portal.requested[0], "2026-10")
         self.assertEqual(portal.saved["2026-10"], MONTH_DONE)
 
     async def test_a_single_failure_is_retried(self):

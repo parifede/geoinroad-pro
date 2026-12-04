@@ -215,7 +215,7 @@ note nelle librerie).
 
 ### Test
 
-- **167 test automatici**, che girano a ogni modifica e prima di ogni build.
+- **179 test automatici**, che girano a ogni modifica e prima di ogni build.
   Coprono credenziali e migrazione, sigle e ore di ogni tipo di giornata,
   storico, stima, tasto back e controlli di sicurezza. I 3 test "saltati"
   richiedono la build dell'APK e girano solo lì.
@@ -250,12 +250,14 @@ Rimaste fuori dalla 1.4 di proposito. Nessuna è ancora decisa.
 - **Malattia al 70%** nella stima, invece che contata piena.
 - **Calendario del portale aperto alla data giusta**, invece di andare
   indietro una settimana alla volta (per il tasto aggiorna sui periodi vecchi).
-- **Ripartenza automatica quando torna la rete**: nella 1.4 c'è un controllo
-  ogni minuto, ma sul telefono non fa ripartire l'app se la rete torna con
-  l'app aperta (bisogna riaprirla). Sospetto: la domanda alla pagina del
-  portale resta appesa quando la pagina non si è caricata. Da fare: tempo
-  massimo di attesa sulla domanda e stato del controllo nella segnalazione
-  bug, per vedere dove si blocca.
+- **Ripartenza automatica quando torna la rete, da verificare**: nella 1.4.1
+  lo storico riprova da solo quando la rete va e viene. Resta da verificare
+  il caso dell'app aperta senza rete fin dall'inizio, che dovrebbe ripartire
+  grazie al tempo massimo messo sulle domande alla pagina del portale. Se
+  non riparte, la segnalazione bug ora mostra lo stato del controllo
+  ("watchdog").
+- **Sblocco con impronta facoltativo**: un interruttore per disattivarlo.
+  Serve un secondo vault senza impronta; va provato bene sul telefono.
 - **Avviso nei report** quando la pagina del portale e i suoi dati non sono
   d'accordo su un giorno recente (per accorgersi se il portale cambia).
 - **Controllo nel workflow** che il tag della release coincida con la

@@ -1599,7 +1599,17 @@
     installAuthSniffer,
     portalAuth,
   };
+  // Un solo mese di storico alla volta: se l'app richiede un mese mentre
+  // il precedente e' ancora in corso (rete lenta), non ne parte un secondo.
+  let historyBusyMonth = "";
+  window.GeoinroadApp.historyBusy = function () {
+    return !!historyBusyMonth;
+  };
   window.GeoinroadApp.collectStats = async function (options = {}) {
+    if (options.history) {
+      if (historyBusyMonth) return;
+      historyBusyMonth = String(options.month || "?");
+    }
     try {
       const quickPayload = extractCandidateStats();
       const backgroundSync = !!options.background;
@@ -1633,6 +1643,8 @@
         history_month: options.history ? String(options.month || "") : "",
       };
       emit(statsPrefix, fallback);
+    } finally {
+      if (options.history) historyBusyMonth = "";
     }
   };
 

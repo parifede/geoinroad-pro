@@ -102,6 +102,14 @@ class ScraperBehaviorTest(unittest.TestCase):
             self.assertFalse(result["app"], case)
             self.assertEqual(result["touched"], [], case)
 
+    def test_only_one_history_month_at_a_time(self):
+        busy = self.results["history_busy"]
+        self.assertTrue(busy["busy_during"])
+        self.assertFalse(busy["busy_after"])
+        # La richiesta di luglio, arrivata mentre agosto era in corso, non
+        # e' partita: un solo payload, quello di agosto.
+        self.assertEqual(busy["months"], ["2026-08"])
+
     def test_default_hours_are_counted_once_per_day(self):
         self.assertEqual(self.results["default_rows_per_day"], 1)
 

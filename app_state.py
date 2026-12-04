@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass, field
 
 import flet as ft
@@ -126,6 +127,13 @@ class AppState:
     history_last_error: str = ""
     # mese "AAAA-MM" -> (account, future) in attesa del payload dello script.
     history_waiters: dict = field(default_factory=dict)
+    # mese -> account per i mesi andati "fuori tempo": se il payload arriva
+    # dopo, si salva lo stesso invece di buttarlo.
+    history_late: dict = field(default_factory=dict)
+    # Sveglia lo storico che aspetta la rete (la usa la rotellina).
+    history_wake: asyncio.Event = field(default_factory=asyncio.Event)
+    # Ultimo esito del controllo di ogni minuto (per la segnalazione bug).
+    watchdog_last: str = ""
     database_path: str = ""
     javascript_mode_class = fwv.JavaScriptMode
 

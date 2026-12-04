@@ -81,7 +81,7 @@ class ConnectionWatchdogTest(unittest.TestCase):
         self.assertIn("await asyncio.sleep(_WATCHDOG_SECONDS)", body)
         # Portale assente (rete staccata all'apertura): avviso, poi ricarica.
         self.assertIn("set_connection_status(OFFLINE_MESSAGE)", body)
-        self.assertIn("await refresh_webview()", body)
+        self.assertIn("refresh_webview(), timeout=_JS_CALL_TIMEOUT_SECONDS", body)
         # Portale tornato: avviso tolto, storico in pausa fatto ripartire.
         self.assertIn('set_connection_status("")', body)
         self.assertIn("state.history_paused", body)
@@ -93,11 +93,73 @@ class ConnectionWatchdogTest(unittest.TestCase):
     def test_sync_button_gives_up_after_two_minutes(self):
         source = Path("main.py").read_text(encoding="utf-8")
         self.assertIn("_SYNC_TIMEOUT_SECONDS = 120.0", source)
-        self.assertIn("_HISTORY_MONTH_TIMEOUT_SECONDS = 90.0", source)
+        # Un mese sono ~30 richieste: 90 secondi non bastavano col portale
+        # lento (1.4.0), e il mese veniva buttato.
+        self.assertIn("_HISTORY_MONTH_TIMEOUT_SECONDS = 180.0", source)
         self.assertIn("page.run_task(sync_timeout_guard, state.sync_token)", _main_function("sync_dashboard_period"))
         guard = _main_function("sync_timeout_guard")
         self.assertIn("state.sync_token == token", guard)
         self.assertIn("state.dashboard_status = SYNC_FAILED_MESSAGE", guard)
+
+
+
+class StuckCallsTest(unittest.TestCase):
+    """1.4.1: niente blocchi, niente mesi persi, niente doppioni."""
+
+    def test_questions_to_the_page_cannot_hang(self):
+        source = Path("main.py").read_text(encoding="utf-8")
+        self.assertIn("_JS_CALL_TIMEOUT_SECONDS = 15.0", source)
+        self.assertIn("timeout=_JS_CALL_TIMEOUT_SECONDS", _main_function("portal_bridge_ready"))
+        self.assertIn("timeout=_JS_CALL_TIMEOUT_SECONDS", _main_function("collect_history_month"))
+
+    def test_a_month_arriving_late_is_still_saved(self):
+        collect = _main_function("collect_history_month")
+        self.assertIn("state.history_late[month] = account", collect)
+        persist = _main_function("persist_history_month")
+        self.assertIn("state.history_late.pop(month, None)", persist)
+        self.assertIn("mark_history_month(", persist)
+        # ...ma mai dopo un logout o per un altro account.
+        self.assertIn("late_account == state.account_id", persist)
+
+    def test_no_second_download_while_one_is_running(self):
+        self.assertIn("historyBusy()){return 'busy';}", _main_function("collect_history_month"))
+
+    def test_pull_to_refresh_is_gone(self):
+        source = Path("main.py").read_text(encoding="utf-8")
+        self.assertNotIn("inject_ptr", source)
+        self.assertNotIn("touchstart", source)
+
+    def test_bug_report_shows_the_watchdog(self):
+        body = _main_function("report_bug")
+        self.assertIn('history["watchdog"]', body)
+        self.assertIn("state.watchdog_last", body)
+
+
+class SyncButtonStartsHistoryTest(unittest.TestCase):
+    """1.4.1: la rotellina, se il portale risponde, fa ripartire lo storico."""
+
+    def test_both_answers_to_the_button_resume_the_history(self):
+        body = _main_function("persist_scraped_stats")
+        self.assertEqual(body.count("resume_history_after_button(payload)"), 2)
+
+    def test_only_when_the_portal_answered(self):
+        body = _main_function("resume_history_after_button")
+        self.assertLess(
+            body.index("if not payload_is_complete(payload):\n            return"),
+            body.index("page.run_task(run_history_sync)"),
+        )
+
+    def test_wakes_the_running_history_instead_of_starting_a_second_one(self):
+        body = _main_function("resume_history_after_button")
+        self.assertIn("if state.history_running:\n            state.history_wake.set()\n        else:", body)
+        # E lo storico non parte due volte comunque.
+        self.assertIn("if state.history_running or", _main_function("run_history_sync"))
+
+    def test_history_waits_can_be_woken(self):
+        self.assertIn(
+            "sleep=lambda seconds: wakeable_sleep(state.history_wake, seconds)",
+            _main_function("run_history_sync"),
+        )
 
 
 if __name__ == "__main__":

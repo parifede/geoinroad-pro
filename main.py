@@ -32,10 +32,14 @@ from services.earnings import (
 from services.history_sync import (
     HISTORY_PAUSED,
     HISTORY_RULES_VERSION,
+    MONTH_DONE,
+    MONTH_EMPTY,
     month_bounds,
     payload_is_complete,
+    payload_is_empty,
     run_history,
     summarize_history,
+    wakeable_sleep,
 )
 from services.bug_report import (
     build_report_id,
@@ -54,16 +58,16 @@ from views.splash_screen import build_splash_view
 from views.web_view import build_web_view
 
 
-# Storico: pausa tra un mese e l'altro, attesa massima di un mese, e
-# quanti errori di fila prima di rimandare alla prossima apertura.
+# Storico: pausa tra un mese e l'altro e attesa massima di un mese.
 _HISTORY_PAUSE_SECONDS = 2.0
-_HISTORY_RETRY_SECONDS = 10.0
-_HISTORY_MONTH_TIMEOUT_SECONDS = 90.0
+_HISTORY_MONTH_TIMEOUT_SECONDS = 180.0
 # Controllo della connessione mentre l'app e' aperta, e tempo massimo per
 # una sincronizzazione chiesta col tasto.
 _WATCHDOG_SECONDS = 60.0
+# Nessuna domanda alla pagina del portale puo' restare appesa: su una
+# pagina non caricata la risposta potrebbe non arrivare mai.
+_JS_CALL_TIMEOUT_SECONDS = 15.0
 _SYNC_TIMEOUT_SECONDS = 120.0
-_HISTORY_MAX_FAILURES = 2
 
 OFFLINE_MESSAGE = (
     "Senza connessione: vedi i dati salvati sul telefono. Quando torna la "
@@ -202,12 +206,21 @@ def main(page: ft.Page):
         if state.webview_ref.current is None:
             return False
         try:
-            result = await state.webview_ref.current.run_javascript(
-                "(function(){return window.GeoinroadApp&&window.GeoinroadApp.collectStats?'ok':'missing';})()"
+            result = await asyncio.wait_for(
+                state.webview_ref.current.run_javascript(
+                    "(function(){return window.GeoinroadApp&&window.GeoinroadApp.collectStats?'ok':'missing';})()"
+                ),
+                timeout=_JS_CALL_TIMEOUT_SECONDS,
             )
-        except Exception:
+        except asyncio.TimeoutError:
+            state.watchdog_last = f"{datetime.now():%H:%M} pagina senza risposta"
             return False
-        return "ok" in str(result)
+        except Exception as exc:
+            state.watchdog_last = f"{datetime.now():%H:%M} errore: {str(exc)[:60]}"
+            return False
+        ready = "ok" in str(result)
+        state.watchdog_last = f"{datetime.now():%H:%M} portale {'pronto' if ready else 'assente'}"
+        return ready
 
     def set_connection_status(message: str) -> None:
         if state.connection_status == message:
@@ -237,7 +250,10 @@ def main(page: ft.Page):
                     if missing_checks >= 2:
                         missing_checks = 0
                         try:
-                            await refresh_webview()
+                            await asyncio.wait_for(
+                                refresh_webview(), timeout=_JS_CALL_TIMEOUT_SECONDS
+                            )
+                            state.watchdog_last += ", pagina ricaricata"
                         except Exception as exc:
                             set_web_status(f"Ricarica non riuscita: {exc}")
                     continue
@@ -470,6 +486,17 @@ def main(page: ft.Page):
             return
         await go_to(ROUTE_WEBVIEW)
 
+    def resume_history_after_button(payload: dict) -> None:
+        # Il portale ha risposto alla rotellina: la rete c'e'. Lo storico
+        # parte se mancano mesi (se e' completo finisce subito), oppure, se
+        # sta gia' aspettando la rete, riprova adesso invece di aspettare.
+        if not payload_is_complete(payload):
+            return
+        if state.history_running:
+            state.history_wake.set()
+        else:
+            page.run_task(run_history_sync)
+
     async def persist_scraped_stats(payload: dict) -> None:
         history_month = str(((payload or {}).get("debug") or {}).get("history_month") or "")
         if history_month:
@@ -493,6 +520,7 @@ def main(page: ft.Page):
             if is_background:
                 page.run_task(run_history_sync)
             else:
+                resume_history_after_button(payload)
                 await go_to(ROUTE_DASHBOARD)
             return
         payload = dict(payload)
@@ -518,6 +546,7 @@ def main(page: ft.Page):
                     return
                 build_views()
         else:
+            resume_history_after_button(payload)
             if show_dashboard_over_live_webview():
                 return
             await go_to(ROUTE_DASHBOARD)
@@ -530,8 +559,31 @@ def main(page: ft.Page):
     async def persist_history_month(month: str, payload: dict) -> None:
         waiter = state.history_waiters.get(month)
         if waiter is None:
-            # Nessuno lo aspetta (logout nel frattempo): non si salva.
+            # Arrivato dopo il tempo massimo: si salva lo stesso (prima andava
+            # perso e lo storico si piantava). Dopo un logout invece no.
+            late_account = state.history_late.pop(month, None)
+            if (
+                late_account
+                and late_account == state.account_id
+                and state.session_unlocked
+                and payload_is_complete(payload)
+            ):
+                try:
+                    await ensure_timelog_repository()
+                    if payload.get("rows"):
+                        payload = dict(payload)
+                        payload.setdefault("captured_at", datetime.now(timezone.utc).isoformat())
+                        await state.timelog_repository.save_snapshot(payload, account_id=late_account)
+                    await state.timelog_repository.mark_history_month(
+                        account_id=late_account,
+                        month=month,
+                        status=MONTH_EMPTY if payload_is_empty(payload) else MONTH_DONE,
+                    )
+                except Exception as exc:
+                    set_web_status(f"Storico {month}: salvataggio non riuscito: {exc}")
+                await refresh_visible_dashboard()
             return
+        state.history_late.pop(month, None)
         account, future = waiter
         if account == state.account_id and state.session_unlocked and payload_is_complete(payload):
             if payload.get("rows"):
@@ -563,17 +615,26 @@ def main(page: ft.Page):
             }
         )
         try:
-            result = await state.webview_ref.current.run_javascript(
-                "(function(){"
-                "if(!window.GeoinroadApp||!window.GeoinroadApp.collectStats){return 'missing';}"
-                f"window.GeoinroadApp.collectStats({options});"
-                "return 'started';"
-                "})()"
+            # Se lo script sta ancora scaricando un mese (anche questo, dopo
+            # un "tempo scaduto"), non ne parte un altro: si aspetta quello.
+            result = await asyncio.wait_for(
+                state.webview_ref.current.run_javascript(
+                    "(function(){"
+                    "if(!window.GeoinroadApp||!window.GeoinroadApp.collectStats){return 'missing';}"
+                    "if(window.GeoinroadApp.historyBusy&&window.GeoinroadApp.historyBusy()){return 'busy';}"
+                    f"window.GeoinroadApp.collectStats({options});"
+                    "return 'started';"
+                    "})()"
+                ),
+                timeout=_JS_CALL_TIMEOUT_SECONDS,
             )
             if "missing" in str(result):
                 return {}
             return await asyncio.wait_for(future, timeout=_HISTORY_MONTH_TIMEOUT_SECONDS)
-        except (asyncio.TimeoutError, RuntimeError):
+        except asyncio.TimeoutError:
+            state.history_late[month] = account
+            return {}
+        except Exception:
             return {}
         finally:
             state.history_waiters.pop(month, None)
@@ -583,6 +644,7 @@ def main(page: ft.Page):
             if not future.done():
                 future.set_result({})
         state.history_waiters.clear()
+        state.history_late.clear()
         state.history_status = ""
 
     async def run_history_sync() -> None:
@@ -595,6 +657,7 @@ def main(page: ft.Page):
         if state.history_running or not state.session_unlocked or not webview_is_live():
             return
         state.history_running = True
+        state.history_wake.clear()
         account = state.account_id
         repository = state.timelog_repository
 
@@ -630,10 +693,8 @@ def main(page: ft.Page):
                 mark_month=mark_month,
                 is_active=is_active,
                 set_status=set_history_status,
-                sleep=asyncio.sleep,
+                sleep=lambda seconds: wakeable_sleep(state.history_wake, seconds),
                 pause_seconds=_HISTORY_PAUSE_SECONDS,
-                retry_seconds=_HISTORY_RETRY_SECONDS,
-                max_failures=_HISTORY_MAX_FAILURES,
                 report_failure=report_failure,
             )
             # In pausa: il controllo di ogni minuto lo fa ripartire.
@@ -784,6 +845,12 @@ def main(page: ft.Page):
             history = {"error": str(exc)[:120]}
         history["last_error"] = state.history_last_error
         history["status"] = state.history_status
+        history["watchdog"] = {
+            "running": state.watchdog_running,
+            "last_check": state.watchdog_last,
+            "paused": state.history_paused,
+            "late_months": sorted(state.history_late),
+        }
         report = {
             "captured_at": datetime.now(timezone.utc).isoformat(),
             "app_version": APP_VERSION,
@@ -1075,25 +1142,6 @@ def main(page: ft.Page):
             )
         )
 
-    async def inject_ptr() -> None:
-        if page.web or not state.supports_embedded_webview(page):
-            return
-        if state.webview_ref.current is None:
-            return
-        script = """
-(function(){
-  if(window._geoPtr)return;
-  window._geoPtr=true;
-  var sy=0;
-  document.addEventListener('touchstart',function(e){sy=e.touches[0].pageY;},{passive:true});
-  document.addEventListener('touchend',function(e){
-    var atTop=window.scrollY===0||document.documentElement.scrollTop===0;
-    if(atTop&&(e.changedTouches[0].pageY-sy)>80){console.log('GEOINROAD_APP::RELOAD::');}
-  },{passive:true});
-})();
-"""
-        await state.webview_ref.current.run_javascript(script)
-
     async def open_external_login() -> None:
         await url_launcher.launch_url(credential_store.login_url)
 
@@ -1137,7 +1185,6 @@ def main(page: ft.Page):
         state.last_loaded_url = e.data or credential_store.login_url
         set_web_progress(100)
         page.run_task(configure_webview)
-        page.run_task(inject_ptr)
         if state.session_unlocked:
             page.run_task(inject_automation)
 
