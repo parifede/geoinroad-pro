@@ -101,23 +101,26 @@ class AutoLoginScriptTest(unittest.TestCase):
     def test_calendar_scraper_emits_rest_and_absence_days(self):
         script = build_auto_login_script(username="user@example.test", password="secret")
 
-        # La sigla badge e' generica (1-2 maiuscole: S, W, A, M, I, F, FA,
-        # GF, R, RC e future) e la dicitura di stato e' testo libero.
-        self.assertIn("([A-Z]{1,2})", script)
+        # La sigla badge e' generica (1-3 maiuscole: S, W, A, M, I, F, FA,
+        # GF, R, RC, VIS, PNR e future) e la dicitura di stato e' testo libero.
+        self.assertIn("([A-Z]{1,3})", script)
         self.assertIn("[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'. ]{0,30}?", script)
         # I giorni non lavorati non vengono piu' scartati: portano la sigla.
         self.assertNotIn('match[4].toUpperCase() !== "W"', script)
         self.assertIn("work_marker: sigla", script)
-        # Presenze senza orario, abortive e ferie valgono 8 ore pagate di
-        # default; l'orario reale vince perche' il default ha priorita' minima.
-        self.assertIn('/^(S|W|A|F|FA)$/.test(sigla)', script)
+        # Le 8 ore di default valgono solo per ferie e festivi (fisse) e
+        # per abortive, malattia e infortunio senza orario; le presenze
+        # senza orario restano a 0. L'orario reale vince sempre perche' il
+        # default ha priorita' minima.
+        self.assertIn("const paidDefault = defaultHoursFor(sigla) > 0;", script)
+        self.assertIn('F: "fixed_8", FA: "fixed_8", GF: "fixed_8"', script)
         self.assertIn('paidDefault ? "8.00" : "0"', script)
         self.assertIn('"dom/calendar-default"', script)
         self.assertIn("/-default/i.test(source)) return 5;", script)
         # Anche l'API calendario segnala i giorni non lavorati, tipizzati
         # con la mappa activity_id -> sigla imparata dal calendario; mai per
         # oggi o il futuro, dove lo stato non e' ancora definitivo.
-        self.assertIn('(item.present ? "W" : "R")', script)
+        self.assertIn('(item.present ? "P" : "R")', script)
         self.assertIn("calendar_samples", script)
         self.assertIn("type_stats", script)
         self.assertIn("if (!item.present && day >= today) continue;", script)
@@ -154,7 +157,8 @@ class AutoLoginScriptTest(unittest.TestCase):
         # indietro, e la mappa dei tipi giorno resta salvata nel browser.
         self.assertIn("renderCalendarWeeks", script)
         self.assertIn("findPreviousWeekControl", script)
-        self.assertIn("geoinroad_pro_day_types_v1", script)
+        self.assertIn("geoinroad_pro_day_types_v2", script)
+        self.assertIn("KNOWN_DAY_TYPES", script)
         self.assertIn("merged.sync_range = { from, to }", script)
         self.assertIn("monthForCalendarDay(", script)
         self.assertIn("headerEndMonth", script)

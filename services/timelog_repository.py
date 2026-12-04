@@ -122,6 +122,45 @@ class TimelogRepository:
             anchor_date=anchor_date,
         )
 
+    async def fetch_history_months(self, *, account_id: str = "default") -> dict[str, str]:
+        db_path = self._require_db_path()
+        return await asyncio.to_thread(
+            self._fetch_history_months_sync,
+            db_path,
+            account_id or "default",
+        )
+
+    async def mark_history_month(
+        self,
+        *,
+        account_id: str = "default",
+        month: str,
+        status: str,
+    ) -> None:
+        db_path = self._require_db_path()
+        await asyncio.to_thread(
+            self._mark_history_month_sync,
+            db_path,
+            account_id or "default",
+            month,
+            status,
+        )
+
+    async def reset_history_if_outdated(
+        self,
+        *,
+        account_id: str = "default",
+        version: int,
+    ) -> bool:
+        """Dimentica i mesi scaricati con regole vecchie: si riscaricano."""
+        db_path = self._require_db_path()
+        return await asyncio.to_thread(
+            self._reset_history_if_outdated_sync,
+            db_path,
+            account_id or "default",
+            version,
+        )
+
     async def clear_account_data(self, *, account_id: str = "default") -> None:
         db_path = self._require_db_path()
         await asyncio.to_thread(
@@ -196,6 +235,19 @@ class TimelogRepository:
                     day TEXT NOT NULL,
                     status TEXT NOT NULL,
                     PRIMARY KEY (account_id, day)
+                )
+                """
+            )
+            # Mesi passati gia' scaricati dallo storico ("done" o "empty"):
+            # non si riscaricano da soli, solo con il tasto aggiorna.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS history_months (
+                    account_id TEXT NOT NULL,
+                    month TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    synced_at TEXT NOT NULL,
+                    PRIMARY KEY (account_id, month)
                 )
                 """
             )
@@ -299,6 +351,13 @@ class TimelogRepository:
         ]
         normalized_account_id = account_id or "default"
         day_statuses = self._collect_day_statuses(payload, captured_at, capture_day)
+        # Giorni tipizzati dalla tabella fissa delle sigle: il loro stato e'
+        # certo e sostituisce sempre quello salvato (anche un "riposo").
+        certain_days = {
+            self._row_work_date(row, captured_at)
+            for row in payload.get("rows", []) or []
+            if row.get("day_type_via") == "table"
+        }
         sync_range = self._sync_range(payload, capture_day)
         with self._connect(db_path) as conn:
             conn.execute(
@@ -330,21 +389,25 @@ class TimelogRepository:
                 # (malattia, ferie, festivo...) gia' salvato. Ogni altro
                 # stato nuovo sostituisce il vecchio, cosi' una nuova
                 # lettura corregge i giorni salvati male.
+                # Nella query entrano solo segnaposti "?": i valori passano
+                # a parte, quindi niente SQL injection.
                 day_placeholders = ",".join("?" for _ in day_statuses)
+                status_query = "SELECT day, status FROM day_states WHERE account_id = ? AND day IN (" + day_placeholders + ")"  # nosec B608
                 existing_statuses = {
                     row[0]: str(row[1] or "")
                     for row in conn.execute(
-                        f"""
-                        SELECT day, status FROM day_states
-                        WHERE account_id = ? AND day IN ({day_placeholders})
-                        """,
+                        status_query,
                         [normalized_account_id, *day_statuses.keys()],
                     ).fetchall()
                 }
                 merged_statuses = {}
                 for day, status in day_statuses.items():
                     current = existing_statuses.get(day, "")
-                    if status == "riposo" and current in self._TYPED_ABSENCES:
+                    if (
+                        status == "riposo"
+                        and current in self._TYPED_ABSENCES
+                        and day not in certain_days
+                    ):
                         merged_statuses[day] = current
                     else:
                         merged_statuses[day] = status
@@ -372,16 +435,10 @@ class TimelogRepository:
 
         with self._connect(db_path) as conn:
             if positive_dates:
+                # Solo segnaposti "?" nella query, valori passati a parte.
                 placeholders = ",".join("?" for _ in positive_dates)
-                conn.execute(
-                    f"""
-                    DELETE FROM timelogs
-                    WHERE account_id = ?
-                      AND value > 0
-                      AND work_date IN ({placeholders})
-                    """,
-                    [normalized_account_id, *positive_dates],
-                )
+                delete_query = "DELETE FROM timelogs WHERE account_id = ? AND value > 0 AND work_date IN (" + placeholders + ")"  # nosec B608
+                conn.execute(delete_query, [normalized_account_id, *positive_dates])
             conn.executemany(
                 """
                 INSERT INTO timelogs (
@@ -622,7 +679,12 @@ class TimelogRepository:
         }
 
     _STATUS_RANKS = {
+        # AA e' il tipo della giornata anche quando ha ore: vince sulle
+        # righe orarie generiche dello stesso giorno.
+        "adempimenti": 7,
         "lavorato": 6,
+        "corsi": 3,
+        "visite": 3,
         "abortive": 5,
         "malattia": 4,
         "infortunio": 4,
@@ -634,6 +696,9 @@ class TimelogRepository:
     }
 
     _TYPED_ABSENCES = {
+        "adempimenti",
+        "corsi",
+        "visite",
         "abortive",
         "malattia",
         "infortunio",
@@ -663,6 +728,7 @@ class TimelogRepository:
         capture_day: date,
     ) -> dict[str, str]:
         statuses: dict[str, str] = {}
+        best: dict[str, tuple[bool, int]] = {}
         for row in payload.get("rows", []) or []:
             work_date = self._row_work_date(row, captured_at)
             if work_date > capture_day.isoformat():
@@ -670,41 +736,65 @@ class TimelogRepository:
             status = self._day_status_for_row(row)
             if not status:
                 continue
-            current = statuses.get(work_date)
-            if current is None or (
-                self._STATUS_RANKS.get(status, 0) > self._STATUS_RANKS.get(current, 0)
-            ):
+            # Una riga con la sigla del portale (es. A abortive) vince su
+            # una riga senza sigla (es. la rotta, che darebbe "lavorato").
+            priority = (
+                bool(str(row.get("work_marker") or "").strip()),
+                self._STATUS_RANKS.get(status, 0),
+            )
+            current = best.get(work_date)
+            if current is None or priority > current:
+                best[work_date] = priority
                 statuses[work_date] = status
         return statuses
 
+    # Sigle del portale Geoin ROAD -> stato della giornata. S pilota, W
+    # copilota, P presente senza sigla, A abortive, AA altri adempimenti,
+    # F/FA ferie, GF festivo, M malattia, I infortunio, CA/CM corsi, VIS
+    # visite, L permessi, AI/PNR assenze non retribuite, R/RC riposo.
+    _MARKER_STATUSES = {
+        "S": "lavorato", "W": "lavorato", "P": "lavorato",
+        "A": "abortive", "AA": "adempimenti",
+        "F": "ferie", "FA": "ferie", "GF": "festivo",
+        "M": "malattia", "I": "infortunio",
+        "CA": "corsi", "CM": "corsi", "VIS": "visite", "L": "permesso",
+        "AI": "assenza", "PNR": "assenza",
+        "R": "riposo", "RC": "riposo",
+    }
+
+    # Senza sigla si guarda il testo, nell'ordine.
+    _TEXT_STATUSES = (
+        ("adempiment", "adempimenti"),
+        ("abortive", "abortive"),
+        ("ferie", "ferie"),
+        ("vacanz", "ferie"),
+        ("festiv", "festivo"),
+        ("malatt", "malattia"),
+        ("infortun", "infortunio"),
+        ("corsi", "corsi"),
+        ("visit", "visite"),
+        ("permess", "permesso"),
+    )
+
     def _day_status_for_row(self, row: dict) -> str:
-        # Sigle del calendario Geoin ROAD: S pilota, W copilota, A abortive
-        # (rotta soppressa, 8 ore pagate), M malattia, I infortunio,
-        # F ferie / FA ferie aziendali, GF giornata festiva, R riposo /
-        # RC riposo concordato. Altre sigle = assenze (non retribuita ecc.).
+        # La sigla decide il tipo della giornata anche quando ci sono ore:
+        # malattia, AA o corsi con orario non diventano "lavorato".
         marker = str(row.get("work_marker", "")).upper()
+        if marker in self._MARKER_STATUSES:
+            return self._MARKER_STATUSES[marker]
         text = f"{row.get('status', '')} {row.get('label', '')}".lower()
-        if marker == "A" or "abortive" in text:
-            return "abortive"
-        if marker in ("F", "FA") or "ferie" in text or "vacanz" in text:
-            return "ferie"
+        for needle, status in self._TEXT_STATUSES:
+            if needle in text:
+                return status
         if self._coerce_value(row.get("value")) > 0:
             return "lavorato"
-        if "permess" in text:
-            return "permesso"
-        if marker == "I" or "infortun" in text:
-            return "infortunio"
-        if marker == "M" or "malatt" in text:
-            return "malattia"
-        if marker == "GF" or "festiv" in text:
-            return "festivo"
-        if marker in ("R", "RC") or "libero" in text or "ripos" in text:
+        if "libero" in text or "ripos" in text:
             return "riposo"
-        if marker in ("W", "S") or "presente" in text:
+        if "presente" in text:
             return "lavorato"
         if marker:
-            # Sigla non riconosciuta (es. assenza non retribuita o
-            # ingiustificata): la cella la mostra come assenza generica.
+            # Sigla non riconosciuta: la cella la mostra come assenza
+            # generica.
             return "assenza"
         return ""
 
@@ -755,6 +845,61 @@ class TimelogRepository:
         )
         return db_path.parent / "account_logs" / f"{safe_account}.json"
 
+    def _fetch_history_months_sync(self, db_path: Path, account_id: str) -> dict[str, str]:
+        with self._connect(db_path) as conn:
+            return {
+                str(row[0]): str(row[1])
+                for row in conn.execute(
+                    "SELECT month, status FROM history_months WHERE account_id = ?",
+                    (account_id,),
+                ).fetchall()
+            }
+
+    def _mark_history_month_sync(
+        self,
+        db_path: Path,
+        account_id: str,
+        month: str,
+        status: str,
+    ) -> None:
+        with self._connect(db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO history_months (account_id, month, status, synced_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(account_id, month)
+                DO UPDATE SET status = excluded.status, synced_at = excluded.synced_at
+                """,
+                (account_id, month, status, datetime.now(timezone.utc).isoformat()),
+            )
+            conn.commit()
+
+    @staticmethod
+    def _history_rules_key(account_id: str) -> str:
+        return f"history_rules:{account_id}"
+
+    def _reset_history_if_outdated_sync(
+        self,
+        db_path: Path,
+        account_id: str,
+        version: int,
+    ) -> bool:
+        key = self._history_rules_key(account_id)
+        with self._connect(db_path) as conn:
+            row = conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
+            if row is not None and row[0] == str(version):
+                return False
+            conn.execute("DELETE FROM history_months WHERE account_id = ?", (account_id,))
+            conn.execute(
+                """
+                INSERT INTO app_meta (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, str(version)),
+            )
+            conn.commit()
+        return True
+
     def _clear_account_data_sync(self, db_path: Path, account_id: str) -> None:
         normalized_account_id = account_id or "default"
         with self._connect(db_path) as conn:
@@ -765,6 +910,14 @@ class TimelogRepository:
             conn.execute(
                 "DELETE FROM day_states WHERE account_id = ?",
                 (normalized_account_id,),
+            )
+            conn.execute(
+                "DELETE FROM history_months WHERE account_id = ?",
+                (normalized_account_id,),
+            )
+            conn.execute(
+                "DELETE FROM app_meta WHERE key = ?",
+                (self._history_rules_key(normalized_account_id),),
             )
             conn.commit()
 

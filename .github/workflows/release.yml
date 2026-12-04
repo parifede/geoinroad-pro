@@ -89,6 +89,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
+          # Il tag va sul commit da cui e' stato costruito l'APK, anche
+          # con "Run workflow" su un branch (altrimenti finirebbe su master).
+          target_commitish: ${{ github.sha }}
           files: dist/*.apk
           generate_release_notes: true
           prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}

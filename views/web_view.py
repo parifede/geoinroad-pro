@@ -5,6 +5,7 @@ import flet_webview as fwv
 
 from app_config import ROUTE_WEBVIEW, BRAND_ACCENT, BRAND_DARK
 from app_state import AppState
+from views.back import back_handler
 
 _ACCENT = BRAND_ACCENT
 _BG = BRAND_DARK
@@ -23,13 +24,13 @@ def build_web_view(
     on_report_bug: Callable[[], Awaitable[None]],
     on_logout: Callable[[], Awaitable[None]],
     on_open_vault: Callable[[], Awaitable[None]],
-    on_toggle_biometric: Callable[[], Awaitable[None]],
     on_page_started: Callable[[ft.ControlEvent], None],
     on_page_ended: Callable[[ft.ControlEvent], None],
     on_progress: Callable[[ft.ControlEvent], None],
     on_url_change: Callable[[ft.ControlEvent], None],
     on_web_resource_error: Callable[[ft.ControlEvent], None],
     on_console_message: Callable[[object], None],
+    on_back: Callable[[], Awaitable[None]] | None = None,
 ) -> ft.View:
     page.drawer = None
 
@@ -74,7 +75,6 @@ def build_web_view(
                     on_request_work_stats=on_request_work_stats,
                     on_report_bug=on_report_bug,
                     on_open_vault=on_open_vault,
-                    on_toggle_biometric=on_toggle_biometric,
                     on_logout=on_logout,
                 ),
             ],
@@ -125,6 +125,8 @@ def build_web_view(
     return ft.View(
         route=ROUTE_WEBVIEW,
         can_pop=False,
+        # Back: pagina precedente del portale, se c'e'.
+        on_confirm_pop=back_handler(on_back),
         bgcolor=_BG,
         padding=0,
         controls=[outer_body],
@@ -138,7 +140,6 @@ def _build_quick_menu(
     on_request_work_stats: Callable[[], Awaitable[None]],
     on_report_bug: Callable[[], Awaitable[None]],
     on_open_vault: Callable[[], Awaitable[None]],
-    on_toggle_biometric: Callable[[], Awaitable[None]],
     on_logout: Callable[[], Awaitable[None]],
 ) -> ft.Control:
     scrim = ft.Container(
@@ -152,7 +153,7 @@ def _build_quick_menu(
     menu_icon = ft.Icon(ft.Icons.MENU, color=ft.Colors.WHITE, size=26)
     panel = ft.Column(
         left=16,
-        bottom=144,
+        bottom=120,
         spacing=8,
         visible=False,
         horizontal_alignment=ft.CrossAxisAlignment.START,
@@ -218,12 +219,6 @@ def _build_quick_menu(
             ),
             action_button(ft.Icons.ERROR_OUTLINE, "Segnala bug", on_report_bug, 224),
             action_button(ft.Icons.KEY, "Credenziali", on_open_vault, 224),
-            action_button(
-                ft.Icons.FINGERPRINT,
-                "Sblocco biometrico",
-                on_toggle_biometric,
-                224,
-            ),
             action_button(ft.Icons.LOGOUT, "Log out", on_logout, 224),
         ]
     )
@@ -238,7 +233,7 @@ def _build_quick_menu(
             panel,
             ft.Container(
                 left=16,
-                bottom=56,
+                bottom=32,
                 width=64,
                 height=64,
                 border_radius=18,

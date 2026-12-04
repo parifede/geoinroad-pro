@@ -1,4 +1,13 @@
 (function () {
+  // Lo script porta con se' le credenziali: fuori dal portale (link
+  // esterni, reindirizzamenti) non fa nulla, nemmeno compilare moduli.
+  const portalHost = __PORTAL_HOST__;
+  let onPortal = false;
+  try {
+    const here = new URL(String(window.location.href));
+    onPortal = here.protocol === "https:" && here.hostname === portalHost;
+  } catch (_) {}
+  if (!onPortal) return;
   const username = __USERNAME__;
   const password = __PASSWORD__;
   const statusPrefix = "GEOINROAD_APP::STATUS::";
@@ -399,18 +408,19 @@
       }
       // Ogni riga del calendario e': giorno, numero, SIGLA badge (S pilota,
       // W copilota, A abortive, M malattia, I infortunio, F/FA ferie,
-      // GF festivo, R/RC riposo, altre = assenze), stato testuale e stazione.
-      // La sigla e' catturata generica (1-2 maiuscole) per coprire anche
-      // tipi non ancora noti; il testo di stato e' libero.
-      const calendarPattern = /\b(LUN|MAR|MER|GIO|VEN|SAB|DOM)\s+(\d{1,2})(?:\s+([A-Za-z]{3}))?\s+([A-Z]{1,2})\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'. ]{0,30}?)\s*\(([^)]+)\)/g;
+      // GF festivo, R/RC riposo, AA, CA/CM corsi, VIS visite, L permessi,
+      // AI/PNR assenze), stato testuale e stazione. La sigla e' catturata
+      // generica (1-3 maiuscole) per coprire anche tipi non ancora noti.
+      const calendarPattern = /\b(LUN|MAR|MER|GIO|VEN|SAB|DOM)\s+(\d{1,2})(?:\s+([A-Za-z]{3}))?\s+([A-Z]{1,3})\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'. ]{0,30}?)\s*\(([^)]+)\)/g;
       for (const match of bodyText.matchAll(calendarPattern)) {
         const monthLabel = match[3] || monthForCalendarDay(parseInt(match[2], 10));
         const workDate = isoFromItalianDay(match[2], monthLabel);
         const sigla = match[4].toUpperCase();
-        // Giornate pagate di default 8 ore: presenze (S/W) senza orario
-        // estratto, abortive (A) e ferie (F/FA). L'orario reale letto dal
-        // portale vince sempre perche' queste righe hanno priorita' minima.
-        const paidDefault = /^(S|W|A|F|FA)$/.test(sigla);
+        // Qui non c'e' orario: valgono solo le 8 ore fisse (ferie,
+        // festivi) o di riserva (abortive, malattia, infortunio). L'orario
+        // reale letto dal portale vince sempre, queste righe hanno priorita'
+        // minima; S/W e le altre giornate a orario restano a 0.
+        const paidDefault = defaultHoursFor(sigla) > 0;
         const label = match[1].toUpperCase() + " " + match[2] + " " + match[5] + " (" + match[6] + ")";
         const key = workDate + "|" + label;
         if (!seenLabels.has(key)) {
@@ -610,7 +620,53 @@
   // calendario renderizzato della settimana corrente: incrociando le due
   // fonti sugli stessi giorni si impara cosa significa ogni id, e la mappa
   // resta salvata nel browser per ricostruire anche i mesi passati.
-  const dayTypeStoreKey = "geoinroad_pro_day_types_v1";
+  // v2: la mappa imparata dalle versioni precedenti conteneva abbinamenti
+  // sbagliati (es. ferie imparate come presenza): si riparte da zero.
+  const dayTypeStoreKey = "geoinroad_pro_day_types_v2";
+
+  // Sigle del portale per activity_id, ricavate da quattro anni di storico
+  // reale (pagina del giorno + API): ogni attivita' ha sempre una sola
+  // sigla. Valgono per tutti; la mappa imparata copre solo gli id assenti.
+  const KNOWN_DAY_TYPES = {
+    "a:1": { marker: "S", status: "Presente" },
+    "a:2": { marker: "P", status: "Presente" },
+    "a:11": { marker: "W", status: "Presente no route" },
+    "a:9": { marker: "A", status: "Abortive" },
+    "a:7": { marker: "F", status: "Ferie e ROL" },
+    "a:15": { marker: "FA", status: "Ferie e ROL" },
+    "a:27": { marker: "GF", status: "Giornata Festiva" },
+    "a:26": { marker: "AA", status: "Altri Adempimenti" },
+    "a:8": { marker: "M", status: "Malattia" },
+    "a:14": { marker: "I", status: "Infortunio" },
+    "a:6": { marker: "R", status: "Libero" },
+    "a:12": { marker: "RC", status: "Libero" },
+    "a:5": { marker: "CA", status: "Corsi" },
+    "a:13": { marker: "CM", status: "Corsi" },
+    "a:29": { marker: "VIS", status: "Visite" },
+    "a:18": { marker: "L", status: "Permessi" },
+    "a:22": { marker: "AI", status: "Assenza n.r." },
+    "a:31": { marker: "PNR", status: "Assenza n.r." },
+  };
+
+  // Ore pagate per sigla. "times": solo l'orario del portale, mai 8 ore
+  // inventate (presenze, AA, corsi, visite, permessi). "times_or_8":
+  // l'orario se c'e', altrimenti 8 (abortive, malattia, infortunio).
+  // "fixed_8": sempre 8 (ferie, festivi). Ogni altra sigla: 0 ore.
+  const HOURS_RULES = {
+    S: "times", W: "times", P: "times", AA: "times",
+    CA: "times", CM: "times", VIS: "times", L: "times",
+    A: "times_or_8", M: "times_or_8", I: "times_or_8",
+    F: "fixed_8", FA: "fixed_8", GF: "fixed_8",
+  };
+
+  function hoursRule(marker) {
+    return HOURS_RULES[String(marker || "").toUpperCase()] || "none";
+  }
+
+  function defaultHoursFor(marker) {
+    const rule = hoursRule(marker);
+    return rule === "times_or_8" || rule === "fixed_8" ? 8 : 0;
+  }
 
   function loadDayTypeMap() {
     try {
@@ -640,6 +696,8 @@
         if (!marker || !item || String(row.date) > localIsoDate()) continue;
         if (item.activity_id === undefined || item.activity_id === null) continue;
         const key = "a:" + item.activity_id;
+        // Gli id della tabella fissa non si imparano: sono gia' certi.
+        if (KNOWN_DAY_TYPES[key]) continue;
         const entry = map[key] || (map[key] = {});
         const slot = entry[marker] || (entry[marker] = { status: "", days: [] });
         if (row.status) slot.status = String(row.status);
@@ -657,6 +715,8 @@
     // Solo activity_id: lo stesso type_id copre attivita' diverse (es.
     // ferie e malattia), dedurre la sigla dal tipo sbaglierebbe giorni.
     const key = "a:" + (item ? item.activity_id : "");
+    const known = KNOWN_DAY_TYPES[key];
+    if (known) return { marker: known.marker, status: known.status, via: "table" };
     const entry = map[key];
     const markers = entry ? Object.keys(entry) : [];
     if (markers.length) {
@@ -742,41 +802,31 @@
         activity_id: item.activity_id ?? "",
         day_type_via: dayType ? dayType.via : "",
       };
-      const calendarTime = timeRangeFromApiObject(item);
-      if (item.present && calendarTime.start && calendarTime.end) {
-        timeRows += 1;
-        rows.push({
-          label: "Turno " + calendarTime.start + "-" + calendarTime.end,
-          value: decimalHours(calendarTime.start, calendarTime.end),
-          raw: "driver_calendar " + day,
-          date: day,
-          start_time: calendarTime.start,
-          end_time: calendarTime.end,
-          status: dayType ? dayType.status : "",
-          work_marker: dayType ? dayType.marker : "",
-          ...ids,
-          source: "geoinroad_api/employees/driver_calendar",
-        });
-        continue;
-      }
       // Oggi e il futuro non vengono marcati dall'assenza API: il
       // calendario puo' non essere ancora aggiornato per la giornata
       // in corso e segnerebbe "riposo" un giorno lavorato.
       if (!item.present && day >= today) continue;
       const absence = String(item.absence_type || item.absence || item.reason || "").trim();
-      const marker = dayType ? dayType.marker : (item.present ? "W" : "R");
-      const status = (dayType && dayType.status) || absence || (item.present ? "Presente no route" : "Libero");
-      // Presenze senza orario, abortive e ferie: 8 ore pagate di default.
-      const paid = /^(S|W|A|F|FA)$/.test(marker);
+      const marker = dayType ? dayType.marker : (item.present ? "P" : "R");
+      const status = (dayType && dayType.status) || absence || (item.present ? "Presente" : "Libero");
+      const rule = hoursRule(marker);
+      const calendarTime = timeRangeFromApiObject(item);
+      const hasTime = !!(calendarTime.start && calendarTime.end);
+      // Anche AA, malattia, corsi... hanno l'orario pur non essendo
+      // "presenze": l'orario vale per ogni sigla che si paga a orario.
+      const timed = hasTime && (rule === "times" || rule === "times_or_8");
+      const fallback = timed ? 0 : defaultHoursFor(marker);
+      if (timed) timeRows += 1;
       rows.push({
-        label: status,
-        value: paid ? "8.00" : "0",
+        label: timed ? "Turno " + calendarTime.start + "-" + calendarTime.end : status,
+        value: timed ? decimalHours(calendarTime.start, calendarTime.end) : fallback ? "8.00" : "0",
         raw: "driver_calendar " + day,
         date: day,
+        ...(timed ? { start_time: calendarTime.start, end_time: calendarTime.end } : {}),
         status: status,
         work_marker: marker,
         ...ids,
-        source: paid
+        source: fallback
           ? "geoinroad_api/employees/driver_calendar-default"
           : "geoinroad_api/employees/driver_calendar",
       });
@@ -784,7 +834,205 @@
     return { rows, timeRows };
   }
 
+  // ---------------------------------------------------------------------
+  // Accesso alle API del portale (le stesse che usa la pagina del giorno).
+  // 1. lo strumento della pagina, se c'e' (window.$nuxt.$axios);
+  // 2. altrimenti chiamata diretta agli stessi indirizzi con la sessione
+  //    gia' aperta (cookie) e, se il portale la chiede, la chiave di
+  //    accesso che il portale stesso usa o ha salvato nel telefono.
+  // Le richieste vanno solo al portale (indirizzi relativi, stessa origine).
+  // ---------------------------------------------------------------------
+  const portalAuth = window.__geoinroadPortalAuth || (window.__geoinroadPortalAuth = {
+    header: "",
+    employee: "",
+    nuxtMissing: false,
+    // fetch originale (senza ascolto): le richieste dell'app non devono
+    // sovrascrivere la chiave vista nelle richieste del portale.
+    rawFetch: null,
+    // Modo che ha funzionato l'ultima volta: si prova per primo.
+    working: null,
+  });
+
+  function noteAuthFromRequest(url, headerValue) {
+    if (headerValue && /^(Bearer|Token|JWT)\s+\S+/i.test(String(headerValue))) {
+      portalAuth.header = String(headerValue);
+    }
+    const match = String(url || "").match(/[?&]employee=(\d+)/);
+    if (match) portalAuth.employee = match[1];
+  }
+
+  function installAuthSniffer() {
+    // Ascolta le richieste che fa il portale per conoscere la sua chiave
+    // di accesso e il numero dipendente; non cambia nulla delle richieste.
+    try {
+      const proto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+      if (proto && !proto.__geoinroadHooked) {
+        const originalOpen = proto.open;
+        const originalSetHeader = proto.setRequestHeader;
+        proto.open = function (method, url) {
+          this.__geoinroadUrl = url;
+          noteAuthFromRequest(url, "");
+          return originalOpen.apply(this, arguments);
+        };
+        proto.setRequestHeader = function (name, value) {
+          if (/^authorization$/i.test(String(name))) noteAuthFromRequest(this.__geoinroadUrl, value);
+          return originalSetHeader.apply(this, arguments);
+        };
+        proto.__geoinroadHooked = true;
+      }
+      const originalFetch = window.fetch;
+      if (typeof originalFetch === "function" && !originalFetch.__geoinroadHooked) {
+        const hooked = function (input, init) {
+          try {
+            const url = typeof input === "string" ? input : (input && input.url) || "";
+            let auth = "";
+            const headers = (init && init.headers) || (input && input.headers);
+            if (headers) {
+              auth = typeof headers.get === "function"
+                ? headers.get("authorization") || ""
+                : headers.Authorization || headers.authorization || "";
+            }
+            noteAuthFromRequest(url, auth);
+          } catch (_) {}
+          return originalFetch.apply(this, arguments);
+        };
+        hooked.__geoinroadHooked = true;
+        portalAuth.rawFetch = originalFetch;
+        window.fetch = hooked;
+      }
+    } catch (_) {}
+  }
+
+  function storageKeyNames(store) {
+    const names = [];
+    try {
+      for (let index = 0; index < (store.length || 0); index++) {
+        const name = store.key(index);
+        if (name) names.push(name);
+      }
+    } catch (_) {}
+    return names;
+  }
+
+  function tokenFromValue(raw) {
+    const text = String(raw || "").trim().replace(/^"|"$/g, "");
+    if (/^(Bearer|Token|JWT)\s+\S+/i.test(text)) return text;
+    if (/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(text)) return "Bearer " + text;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        for (const key of ["token", "access_token", "accessToken", "jwt", "id_token"]) {
+          const nested = tokenFromValue(parsed[key]);
+          if (nested) return nested;
+        }
+      }
+    } catch (_) {}
+    return "";
+  }
+
+  function storedAuth() {
+    // Solo i NOMI delle chiavi finiscono nei report, mai i valori.
+    const result = { header: "", keys: [] };
+    const known = ["auth._token.local", "auth._token", "token", "access_token", "jwt"];
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      if (!store) continue;
+      const names = Array.from(new Set([...storageKeyNames(store), ...known]));
+      for (const name of names) {
+        if (!/token|auth|jwt|session/i.test(name)) continue;
+        let raw = null;
+        try { raw = store.getItem(name); } catch (_) {}
+        if (raw === null || raw === undefined) continue;
+        result.keys.push(name);
+        if (!result.header) result.header = tokenFromValue(raw);
+      }
+    }
+    try {
+      for (const part of String(document.cookie || "").split(";")) {
+        const [name, ...rest] = part.trim().split("=");
+        if (!name || !/token|auth|jwt/i.test(name)) continue;
+        result.keys.push("cookie:" + name);
+        if (!result.header) result.header = tokenFromValue(decodeURIComponent(rest.join("=")));
+      }
+    } catch (_) {}
+    result.keys = result.keys.slice(0, 12);
+    return result;
+  }
+
+  async function waitForPortalApi(timeoutMs) {
+    // Se in questa pagina lo strumento non c'era, non si riaspetta.
+    if (portalAuth.nuxtMissing) timeoutMs = 0;
+    // Si contano i tentativi (ogni 500 ms), non l'orologio.
+    for (let waited = 0; ; waited += 500) {
+      const nuxt = window.$nuxt;
+      const axios = nuxt && nuxt.$axios;
+      if (axios && typeof axios.$get === "function") return axios;
+      if (waited >= timeoutMs) {
+        portalAuth.nuxtMissing = true;
+        return null;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  }
+
+  async function portalClient(debug) {
+    installAuthSniffer();
+    const axios = await waitForPortalApi(3000);
+    if (axios) {
+      debug.api_via = "nuxt";
+      return { get: (path) => axios.$get(path) };
+    }
+    if (typeof window.fetch !== "function") return null;
+    const stored = storedAuth();
+    debug.storage_keys = stored.keys;
+    async function get(path) {
+      // Prima la sola sessione (cookie), poi la chiave vista nelle
+      // richieste del portale, poi quella salvata dal portale.
+      const attempts = [["cookie", ""], ["sniffed", portalAuth.header], ["stored", stored.header]];
+      if (portalAuth.working) attempts.unshift(portalAuth.working);
+      const doFetch = portalAuth.rawFetch || window.fetch;
+      const tried = new Set();
+      let lastStatus = 0;
+      for (const [label, header] of attempts) {
+        if (label !== "cookie" && !header) continue;
+        if (tried.has(header)) continue;
+        tried.add(header);
+        const headers = { Accept: "application/json" };
+        if (header) headers.Authorization = header;
+        const response = await doFetch(path, { credentials: "include", headers });
+        lastStatus = response.status;
+        debug.api_status = response.status;
+        if (response.ok) {
+          portalAuth.working = [label, header];
+          debug.api_via = "fetch:" + label;
+          return response.json();
+        }
+        if (response.status !== 401 && response.status !== 403) break;
+      }
+      throw new Error("HTTP " + lastStatus);
+    }
+    return { get };
+  }
+
+  function portalEmployeeId(debug) {
+    try {
+      const employee = JSON.parse(localStorage.getItem("geoinroad_employee") || "{}");
+      if (employee && employee.id) {
+        debug.employee_source = "storage";
+        return String(employee.id);
+      }
+    } catch (error) {
+      debug.errors.push("employee parse: " + String(error).slice(0, 120));
+    }
+    if (portalAuth.employee) {
+      debug.employee_source = "requests";
+      return portalAuth.employee;
+    }
+    return "";
+  }
+
   async function collectApiStats(range) {
+    // range.history: mese di storico, solo API e a ritmo lento.
+    const history = !!(range && range.history);
     const debug = {
       api_available: false,
       employee_id: "",
@@ -794,18 +1042,14 @@
       errors: [],
     };
     const api = { debug, items: [], weekItems: [], routeRows: [], calendarOk: false };
-    const nuxt = window.$nuxt;
-    const axios = nuxt && nuxt.$axios;
-    if (!axios || typeof axios.$get !== "function") return api;
+    const client = await portalClient(debug);
+    if (!client) {
+      debug.errors.push("portal api not ready");
+      return api;
+    }
     debug.api_available = true;
 
-    let employee = {};
-    try {
-      employee = JSON.parse(localStorage.getItem("geoinroad_employee") || "{}");
-    } catch (error) {
-      debug.errors.push("employee parse: " + String(error).slice(0, 120));
-    }
-    const employeeId = employee.id;
+    const employeeId = portalEmployeeId(debug);
     debug.employee_id = employeeId || "";
     if (!employeeId) {
       debug.errors.push("missing employee id");
@@ -813,7 +1057,7 @@
     }
 
     async function fetchCalendar(fromDay, toDay) {
-      const payload = await axios.$get(
+      const payload = await client.get(
         "/geoinroad_api/employees/driver_calendar?from=" +
           encodeURIComponent(fromDay) +
           "&to=" +
@@ -838,8 +1082,9 @@
 
     // La settimana corrente serve sempre: e' quella che il calendario
     // renderizzato mostra con le sigle, da cui si impara la mappa tipi.
+    // Lo storico non renderizza il calendario: non gli serve.
     const week = currentWeekRange();
-    if (week.from < from || week.to > to) {
+    if (!history && (week.from < from || week.to > to)) {
       try {
         api.weekItems = await fetchCalendar(week.from, week.to);
       } catch (error) {
@@ -863,10 +1108,12 @@
       api.items.map((item) => String(item.day || item.date || "")).filter(Boolean)
     )).sort();
     for (let cursor = 0; cursor < routeDays.length; cursor += 6) {
+      // Lo storico va piano per non appesantire il portale.
+      if (history && cursor > 0) await new Promise((resolve) => setTimeout(resolve, 400));
       const batch = routeDays.slice(cursor, cursor + 6);
       const batchResults = await Promise.all(batch.map(async (day) => {
         try {
-          const routePayload = await axios.$get(
+          const routePayload = await client.get(
             "/geoinroad_api/planner/route?day=" +
               encodeURIComponent(day) +
               "&employee=" +
@@ -1247,13 +1494,23 @@
       ? { from: String(options.from), to: String(options.to) }
       : currentMonthDateRange();
     const { from, to } = range;
-    const payloads = [extractCandidateStats()];
+    // Storico: un mese passato alla volta, solo dalle API. Niente clic sul
+    // calendario (le sigle arrivano dalla mappa tipi gia' imparata) e
+    // niente righe della pagina aperta, che e' di oggi.
+    const history = !!options.history;
+    const current = extractCandidateStats();
+    if (history) {
+      current.rows = (current.rows || []).filter((row) => row.date >= from && row.date <= to);
+    }
+    const payloads = [current];
     const fetches = [];
-    const api = await collectApiStats(range);
+    const api = await collectApiStats({ ...range, history });
 
     // 1. Sigle giornata dal calendario renderizzato, settimana per
     //    settimana all'indietro fino all'inizio del periodo.
-    const weeks = await renderCalendarWeeks(range, fetches);
+    const weeks = history
+      ? { payloads: [], nav: { weeks_wanted: 0, weeks_read: 0, headers: [], stop: "history" } }
+      : await renderCalendarWeeks(range, fetches);
     // Fuori dal periodo le settimane servono solo a imparare i tipi: le
     // loro 8 ore di default sovrascriverebbero le ore reali gia' salvate.
     for (const payload of weeks.payloads) {
@@ -1296,7 +1553,7 @@
     // 4. Senza API (portale cambiato o sessione non pronta): ultima
     //    risorsa, le pagine diario per-giorno, accettate solo se
     //    mostrano davvero la data richiesta.
-    if (!api.calendarOk) {
+    if (!api.calendarOk && !history) {
       const startDate = new Date(from + "T12:00:00");
       const endDate = new Date(to + "T12:00:00");
       const rangeDays = Math.round((endDate - startDate) / 86400000) + 1;
@@ -1319,6 +1576,11 @@
     }
 
     const merged = mergeStatsPayloads(payloads, fetches);
+    // Per capire dai report perche' un mese non arriva.
+    merged.debug.api_ready = !!api.debug.api_available;
+    merged.debug.api_errors = (api.debug.errors || []).slice(0, 5);
+    merged.debug.api_via = api.debug.api_via || "";
+    merged.debug.api_status = api.debug.api_status || 0;
     // Con il calendario API letto il periodo e' completo: il salvataggio
     // puo' ripulire le ore vecchie (anche errate) dei giorni del periodo.
     if (api.calendarOk) merged.sync_range = { from, to };
@@ -1334,6 +1596,8 @@
     learnDayTypes,
     resolveDayType,
     findPreviousWeekControl,
+    installAuthSniffer,
+    portalAuth,
   };
   window.GeoinroadApp.collectStats = async function (options = {}) {
     try {
@@ -1354,18 +1618,25 @@
       payload.debug = {
         ...(payload.debug || {}),
         background_sync: backgroundSync,
+        history_month: options.history ? String(options.month || "") : "",
       };
       emit(statsPrefix, payload);
     } catch (error) {
       emit(errorPrefix, { stage: "stats", message: String(error) });
       const fallback = extractCandidateStats();
+      // Un mese di storico fallito torna senza righe e senza sync_range:
+      // l'app lo riprova invece di segnarlo come fatto.
+      if (options.history) fallback.rows = [];
       fallback.debug = {
         ...(fallback.debug || {}),
         background_sync: !!options.background,
+        history_month: options.history ? String(options.month || "") : "",
       };
       emit(statsPrefix, fallback);
     }
   };
+
+  installAuthSniffer();
 
   try {
     scheduleAutoLogin();

@@ -22,20 +22,60 @@ from app_config import (
     STATUS_PREFIX,
 )
 from app_state import AppState
-from services.credential_store import CredentialStore
+from services.credential_store import CredentialStore, VaultLockedError
+from services.earnings import (
+    build_settings,
+    settings_from_json,
+    settings_key,
+    settings_to_json,
+)
+from services.history_sync import (
+    HISTORY_PAUSED,
+    HISTORY_RULES_VERSION,
+    month_bounds,
+    payload_is_complete,
+    run_history,
+    summarize_history,
+)
 from services.bug_report import (
     build_report_id,
     build_report_text,
     build_whatsapp_report_url,
+    clear_saved_reports,
     list_saved_reports,
+    redact_personal_data,
     save_report,
 )
-from services.js_bridge import build_auto_login_script
-from views.dashboard import build_dashboard_view
+from services.js_bridge import build_auto_login_script, is_portal_url
+from views.dashboard import build_dashboard_view, build_earnings_dialog
 from views.lock_screen import build_lock_screen
 from views.report_screen import build_report_view
 from views.splash_screen import build_splash_view
 from views.web_view import build_web_view
+
+
+# Storico: pausa tra un mese e l'altro, attesa massima di un mese, e
+# quanti errori di fila prima di rimandare alla prossima apertura.
+_HISTORY_PAUSE_SECONDS = 2.0
+_HISTORY_RETRY_SECONDS = 10.0
+_HISTORY_MONTH_TIMEOUT_SECONDS = 90.0
+# Controllo della connessione mentre l'app e' aperta, e tempo massimo per
+# una sincronizzazione chiesta col tasto.
+_WATCHDOG_SECONDS = 60.0
+_SYNC_TIMEOUT_SECONDS = 120.0
+_HISTORY_MAX_FAILURES = 2
+
+OFFLINE_MESSAGE = (
+    "Senza connessione: vedi i dati salvati sul telefono. Quando torna la "
+    "rete, se non si aggiorna, riapri l'app."
+)
+SYNC_FAILED_MESSAGE = "Aggiornamento non riuscito: controlla la connessione e riprova."
+
+# Statistiche aperte quando il portale nel diario non e' ancora pronto.
+SYNC_NOT_READY_MESSAGE = (
+    "Sincronizzazione non ancora completata: torna al diario e riapri le "
+    "statistiche tra poco."
+)
 
 
 def main(page: ft.Page):
@@ -103,24 +143,12 @@ def main(page: ft.Page):
             preferences
         )
         if state.credentials_available:
-            gate_ok = await credential_store.verify_gate(
-                page=page,
-                gate_storage=state.gate_storage,
-                preferences=preferences,
-            )
-            if not gate_ok:
-                state.gate_locked = True
-                set_lock_status(
-                    "Autenticazione annullata. Premi 'Sblocca con impronta' per "
-                    "riprovare, oppure reinserisci la password.",
-                    ft.Colors.RED_700,
-                )
-                build_views()
-                page.run_task(ensure_timelog_repository)
-                return
             try:
+                # Unica finestra impronta/PIN dell'avvio: apre il vault e
+                # legge subito utente e password.
                 username, password = await credential_store.load_credentials(
                     page=page,
+                    vault=state.vault,
                     preferences=preferences,
                 )
                 state.session_unlocked = True
@@ -132,7 +160,16 @@ def main(page: ft.Page):
                 await go_to(ROUTE_WEBVIEW)
                 page.run_task(ensure_timelog_repository)
                 page.run_task(refresh_timelog_data)
-                page.run_task(maybe_offer_biometric_gate)
+                return
+            except VaultLockedError:
+                state.gate_locked = True
+                set_lock_status(
+                    "Verifica annullata. Premi 'Sblocca' per riprovare, "
+                    "oppure reinserisci la password.",
+                    ft.Colors.RED_700,
+                )
+                build_views()
+                page.run_task(ensure_timelog_repository)
                 return
             except Exception as exc:
                 set_lock_status(
@@ -158,14 +195,68 @@ def main(page: ft.Page):
             )
         state.webview_ready = True
         set_web_status("WebView pronta. In attesa delle fasi di auto-login e scraping.")
+        if state.session_unlocked:
+            page.run_task(connection_watchdog)
+
+    async def portal_bridge_ready() -> bool:
+        if state.webview_ref.current is None:
+            return False
+        try:
+            result = await state.webview_ref.current.run_javascript(
+                "(function(){return window.GeoinroadApp&&window.GeoinroadApp.collectStats?'ok':'missing';})()"
+            )
+        except Exception:
+            return False
+        return "ok" in str(result)
+
+    def set_connection_status(message: str) -> None:
+        if state.connection_status == message:
+            return
+        state.connection_status = message
+        if page.route == ROUTE_DASHBOARD:
+            show_dashboard_over_live_webview()
+
+    async def connection_watchdog() -> None:
+        """Mentre l'app e' aperta, ogni minuto: se il portale non c'e' (rete
+        assente all'apertura) lo ricarica; se lo storico era in pausa, lo fa
+        ripartire. Cosi' quando torna la rete riparte tutto da solo."""
+        if state.watchdog_running:
+            return
+        state.watchdog_running = True
+        missing_checks = 0
+        try:
+            while state.session_unlocked:
+                await asyncio.sleep(_WATCHDOG_SECONDS)
+                if not state.session_unlocked:
+                    break
+                if not webview_is_live():
+                    continue
+                if not await portal_bridge_ready():
+                    missing_checks += 1
+                    set_connection_status(OFFLINE_MESSAGE)
+                    if missing_checks >= 2:
+                        missing_checks = 0
+                        try:
+                            await refresh_webview()
+                        except Exception as exc:
+                            set_web_status(f"Ricarica non riuscita: {exc}")
+                    continue
+                missing_checks = 0
+                set_connection_status("")
+                if not state.background_stats_started:
+                    page.run_task(start_background_stats_sync)
+                elif state.history_paused and not state.history_running:
+                    page.run_task(run_history_sync)
+        finally:
+            state.watchdog_running = False
 
     async def refresh_timelog_data() -> None:
         await ensure_timelog_repository()
         if not state.database_path:
             return
         anchor = state.dashboard_anchor or date.today().isoformat()
-        if state.dashboard_period == "year":
-            state.dashboard_period = "month"
+        # Solo la vista mese (giorno e settimana li mostra il portale).
+        state.dashboard_period = "month"
         state.timelog_summary = await state.timelog_repository.fetch_summary(
             account_id=state.account_id,
         )
@@ -183,6 +274,31 @@ def main(page: ft.Page):
             period=state.dashboard_period,
             anchor_date=anchor,
         )
+        state.earnings_settings = settings_from_json(
+            await preferences.get(settings_key(state.account_id))
+        )
+
+    async def open_earnings_dialog() -> None:
+        page.show_dialog(
+            build_earnings_dialog(page=page, state=state, on_save=save_earnings)
+        )
+
+    async def save_earnings(values: dict) -> None:
+        # Paga, diaria e ore di contratto: solo nelle preferences del
+        # telefono, per account, cancellate al logout.
+        settings, error = build_settings(
+            hourly_rate=values.get("hourly_rate", ""),
+            weekly_hours=values.get("weekly_hours", ""),
+            overtime_rate=values.get("overtime_rate", ""),
+            daily_allowance=values.get("daily_allowance", ""),
+        )
+        if settings is None:
+            values["show_error"](error)
+            return
+        await preferences.set(settings_key(state.account_id), settings_to_json(settings))
+        state.earnings_settings = settings
+        page.pop_dialog()
+        await refresh_visible_dashboard()
 
     async def start_background_stats_sync() -> None:
         if state.background_stats_started:
@@ -224,6 +340,11 @@ def main(page: ft.Page):
         if not state.cached_username or not state.cached_password:
             set_web_status("Sblocco riuscito, ma le credenziali non sono disponibili in memoria.")
             return
+        # Le credenziali vanno solo nelle pagine del portale, mai in un
+        # sito esterno aperto da un link o da un reindirizzamento.
+        if not is_portal_url(state.last_loaded_url):
+            set_web_status("Pagina esterna al portale: auto-login non iniettato.")
+            return
 
         script = build_auto_login_script(
             username=state.cached_username,
@@ -261,6 +382,7 @@ def main(page: ft.Page):
                 on_shift_period=shift_dashboard_period,
                 on_reset_period=reset_dashboard_period,
                 on_refresh_stats=sync_dashboard_period,
+                on_edit_earnings=open_earnings_dialog,
             ),
         )
 
@@ -296,10 +418,10 @@ def main(page: ft.Page):
             return
         await open_dashboard()
 
-    async def set_dashboard_period(period: str) -> None:
-        if period == "year":
-            period = "month"
-        state.dashboard_period = period
+    async def set_dashboard_period(tab: str) -> None:
+        # Schede "Mese" e "Stima": stesso mese, cambia cosa si vede.
+        state.dashboard_tab = "estimate" if tab == "estimate" else "month"
+        state.dashboard_period = "month"
         await refresh_timelog_data()
         maybe_sync_empty_period()
         if page.route == ROUTE_DASHBOARD and show_dashboard_over_live_webview():
@@ -349,6 +471,10 @@ def main(page: ft.Page):
         await go_to(ROUTE_WEBVIEW)
 
     async def persist_scraped_stats(payload: dict) -> None:
+        history_month = str(((payload or {}).get("debug") or {}).get("history_month") or "")
+        if history_month:
+            await persist_history_month(history_month, payload)
+            return
         state.last_stats_debug = payload.get("debug", {}) if payload else {}
         is_background = bool((payload.get("debug") or {}).get("background_sync")) if payload else False
         is_quick_response = bool((payload.get("debug") or {}).get("quick_response")) if payload else False
@@ -357,12 +483,16 @@ def main(page: ft.Page):
             state.scraped_stats = payload or {}
             await open_dashboard_fast()
             return
+        # Risposta arrivata: la sincronizzazione chiesta col tasto e' finita.
+        state.sync_in_progress = False
         state.dashboard_status = ""
         if not payload or not payload.get("rows"):
             set_web_status("Nessun dato lavoro rilevato nella pagina corrente.")
             state.scraped_stats = payload or {}
             await refresh_timelog_data()
-            if not is_background:
+            if is_background:
+                page.run_task(run_history_sync)
+            else:
                 await go_to(ROUTE_DASHBOARD)
             return
         payload = dict(payload)
@@ -379,6 +509,10 @@ def main(page: ft.Page):
             set_web_status(f"Statistiche lette, salvataggio locale non riuscito: {exc}")
         await refresh_timelog_data()
         if is_background:
+            # Il mese in corso e' aggiornato: si prosegue con lo storico
+            # (non sulla risposta rapida, quando la raccolta e' ancora a meta').
+            if not is_quick_response:
+                page.run_task(run_history_sync)
             if page.route == ROUTE_DASHBOARD:
                 if show_dashboard_over_live_webview():
                     return
@@ -387,6 +521,130 @@ def main(page: ft.Page):
             if show_dashboard_over_live_webview():
                 return
             await go_to(ROUTE_DASHBOARD)
+
+    def set_history_status(message: str) -> None:
+        state.history_status = message
+        if page.route == ROUTE_DASHBOARD:
+            show_dashboard_over_live_webview()
+
+    async def persist_history_month(month: str, payload: dict) -> None:
+        waiter = state.history_waiters.get(month)
+        if waiter is None:
+            # Nessuno lo aspetta (logout nel frattempo): non si salva.
+            return
+        account, future = waiter
+        if account == state.account_id and state.session_unlocked and payload_is_complete(payload):
+            if payload.get("rows"):
+                payload = dict(payload)
+                payload.setdefault("captured_at", datetime.now(timezone.utc).isoformat())
+                try:
+                    await ensure_timelog_repository()
+                    await state.timelog_repository.save_snapshot(payload, account_id=account)
+                except Exception as exc:
+                    set_web_status(f"Storico {month}: salvataggio non riuscito: {exc}")
+                    payload = {}
+        else:
+            payload = {}
+        if not future.done():
+            future.set_result(payload)
+        await refresh_visible_dashboard()
+
+    async def collect_history_month(account: str, month: str) -> dict:
+        start, end = month_bounds(month)
+        future = asyncio.get_running_loop().create_future()
+        state.history_waiters[month] = (account, future)
+        options = json.dumps(
+            {
+                "background": True,
+                "history": True,
+                "from": start.isoformat(),
+                "to": end.isoformat(),
+                "month": month,
+            }
+        )
+        try:
+            result = await state.webview_ref.current.run_javascript(
+                "(function(){"
+                "if(!window.GeoinroadApp||!window.GeoinroadApp.collectStats){return 'missing';}"
+                f"window.GeoinroadApp.collectStats({options});"
+                "return 'started';"
+                "})()"
+            )
+            if "missing" in str(result):
+                return {}
+            return await asyncio.wait_for(future, timeout=_HISTORY_MONTH_TIMEOUT_SECONDS)
+        except (asyncio.TimeoutError, RuntimeError):
+            return {}
+        finally:
+            state.history_waiters.pop(month, None)
+
+    def stop_history_sync() -> None:
+        for _, future in list(state.history_waiters.values()):
+            if not future.done():
+                future.set_result({})
+        state.history_waiters.clear()
+        state.history_status = ""
+
+    async def run_history_sync() -> None:
+        """Scarica i mesi passati dal piu' recente, uno alla volta.
+
+        Ogni mese finito viene salvato e segnato in SQLite: compare subito
+        nelle statistiche, non si riscarica piu' da solo e, se l'app si
+        chiude a meta', alla prossima apertura si riparte da li'.
+        """
+        if state.history_running or not state.session_unlocked or not webview_is_live():
+            return
+        state.history_running = True
+        account = state.account_id
+        repository = state.timelog_repository
+
+        async def fetch_months() -> dict:
+            return await repository.fetch_history_months(account_id=account)
+
+        async def mark_month(month: str, status: str) -> None:
+            await repository.mark_history_month(
+                account_id=account, month=month, status=status
+            )
+
+        def is_active() -> bool:
+            return (
+                state.session_unlocked
+                and state.account_id == account
+                and webview_is_live()
+            )
+
+        def report_failure(month: str, reason: str) -> None:
+            state.history_last_error = f"{month}: {reason}"
+
+        try:
+            await ensure_timelog_repository()
+            # Regole delle sigle o delle ore cambiate da un aggiornamento:
+            # lo storico si riscarica una volta da capo.
+            await repository.reset_history_if_outdated(
+                account_id=account, version=HISTORY_RULES_VERSION
+            )
+            result = await run_history(
+                today=date.today,
+                fetch_months=fetch_months,
+                collect_month=lambda month: collect_history_month(account, month),
+                mark_month=mark_month,
+                is_active=is_active,
+                set_status=set_history_status,
+                sleep=asyncio.sleep,
+                pause_seconds=_HISTORY_PAUSE_SECONDS,
+                retry_seconds=_HISTORY_RETRY_SECONDS,
+                max_failures=_HISTORY_MAX_FAILURES,
+                report_failure=report_failure,
+            )
+            # In pausa: il controllo di ogni minuto lo fa ripartire.
+            state.history_paused = result == HISTORY_PAUSED
+        except Exception as exc:
+            state.history_paused = True
+            set_history_status(f"Storico in pausa: {exc}")
+        finally:
+            state.history_running = False
+            if state.history_status.startswith("Storico: scarico"):
+                set_history_status("")
 
     def webview_is_live() -> bool:
         # La WebView resta viva anche sotto la dashboard in overlay:
@@ -416,16 +674,15 @@ def main(page: ft.Page):
                 )
                 if "missing" in str(result):
                     set_web_status("Bridge statistiche non pronto, apro i dati locali.")
-                    state.dashboard_status = (
-                        "Portale non pronto: riapri il diario e riprova."
-                    )
+                    state.sync_in_progress = False
+                    state.dashboard_status = SYNC_NOT_READY_MESSAGE
             except RuntimeError as exc:
                 set_web_status(f"WebView non disponibile, apro le statistiche locali: {exc}")
+                state.sync_in_progress = False
                 state.dashboard_status = ""
         else:
-            state.dashboard_status = (
-                "Per sincronizzare apri prima il diario, poi torna alle statistiche."
-            )
+            state.sync_in_progress = False
+            state.dashboard_status = SYNC_NOT_READY_MESSAGE
         await open_dashboard_fast()
 
     async def sync_dashboard_period() -> None:
@@ -438,9 +695,21 @@ def main(page: ft.Page):
             f"Sincronizzazione {start.strftime('%d/%m')} – {end.strftime('%d/%m')} "
             "dal portale in corso..."
         )
+        state.sync_in_progress = True
+        state.sync_token += 1
+        page.run_task(sync_timeout_guard, state.sync_token)
         if page.route == ROUTE_DASHBOARD:
             show_dashboard_over_live_webview()
         await request_work_stats(start.isoformat(), end.isoformat())
+
+    async def sync_timeout_guard(token: int) -> None:
+        # Niente attese infinite: dopo 2 minuti senza risposta ci si ferma.
+        await asyncio.sleep(_SYNC_TIMEOUT_SECONDS)
+        if state.sync_in_progress and state.sync_token == token:
+            state.sync_in_progress = False
+            state.dashboard_status = SYNC_FAILED_MESSAGE
+            if page.route == ROUTE_DASHBOARD:
+                show_dashboard_over_live_webview()
 
     def maybe_sync_empty_period() -> None:
         if any(
@@ -451,9 +720,13 @@ def main(page: ft.Page):
         if not webview_is_live():
             return
         anchor = state.dashboard_anchor or date.today().isoformat()
-        start, _ = state.timelog_repository._period_bounds(
+        start, end = state.timelog_repository._period_bounds(
             state.dashboard_period, anchor
         )
+        if end < date.today():
+            # Periodo tutto passato: lo porta lo storico e si riaggiorna
+            # solo con il tasto, mai da solo.
+            return
         key = f"{state.dashboard_period}:{start.isoformat()}"
         if key in state.synced_periods:
             return
@@ -461,74 +734,32 @@ def main(page: ft.Page):
 
     async def save_credentials_in_background(username: str, password: str) -> None:
         try:
+            # Al primo salvataggio compare la finestra impronta/PIN.
             await credential_store.save_credentials(
                 page=page,
+                vault=state.vault,
                 preferences=preferences,
                 username=username,
                 password=password,
             )
             state.credentials_available = True
         except Exception as exc:
-            set_web_status(f"Accesso avviato, salvataggio locale non riuscito: {exc}")
-            return
-        await maybe_offer_biometric_gate()
+            state.credentials_available = await credential_store.has_saved_credentials(
+                preferences
+            )
+            reason = (
+                "verifica annullata"
+                if isinstance(exc, VaultLockedError)
+                else str(exc)
+            )
+            show_notice(
+                f"Credenziali non salvate ({reason}): alla prossima apertura "
+                "dovrai reinserirle."
+            )
 
     def show_notice(message: str) -> None:
         set_web_status(message)
         page.show_dialog(ft.SnackBar(ft.Text(message), duration=4000))
-
-    async def enable_biometric_gate() -> None:
-        # La scrittura del token protetto mostra il prompt di sistema
-        # (impronta, volto o PIN del telefono).
-        _, message = await credential_store.enroll_gate(
-            page=page,
-            gate_storage=state.gate_storage,
-            preferences=preferences,
-        )
-        show_notice(message)
-
-    async def maybe_offer_biometric_gate() -> None:
-        # Chiesto una sola volta per account: chi ha gia' scelto (anche
-        # "Non ora") lo cambia dal menu rapido.
-        if page.web or state.gate_offer_shown:
-            return
-        if await credential_store.gate_choice(preferences) is not None:
-            return
-        state.gate_offer_shown = True
-
-        async def accept() -> None:
-            page.pop_dialog()
-            await enable_biometric_gate()
-
-        async def decline() -> None:
-            page.pop_dialog()
-            await credential_store.decline_gate(preferences)
-            show_notice(
-                "Sblocco biometrico non attivo. Puoi attivarlo dal menu, "
-                "voce 'Sblocco biometrico'."
-            )
-
-        page.show_dialog(
-            ft.AlertDialog(
-                modal=True,
-                title=ft.Text("Sblocco con impronta"),
-                content=ft.Text(
-                    "Vuoi proteggere l'app con impronta digitale, volto o PIN "
-                    "del telefono? Te lo chiedero' a ogni apertura."
-                ),
-                actions=[
-                    ft.TextButton("Non ora", on_click=lambda _: page.run_task(decline)),
-                    ft.TextButton("Attiva", on_click=lambda _: page.run_task(accept)),
-                ],
-            )
-        )
-
-    async def toggle_biometric_gate() -> None:
-        if await credential_store.gate_choice(preferences):
-            await credential_store.decline_gate(preferences)
-            show_notice("Sblocco biometrico disattivato: l'app entrera' direttamente.")
-            return
-        await enable_biometric_gate()
 
     def reports_base_dir() -> Path:
         if state.database_path:
@@ -541,6 +772,18 @@ def main(page: ft.Page):
             page.update()
 
     async def report_bug() -> None:
+        history: dict = {}
+        try:
+            await ensure_timelog_repository()
+            history = summarize_history(
+                await state.timelog_repository.fetch_history_months(
+                    account_id=state.account_id
+                )
+            )
+        except Exception as exc:
+            history = {"error": str(exc)[:120]}
+        history["last_error"] = state.history_last_error
+        history["status"] = state.history_status
         report = {
             "captured_at": datetime.now(timezone.utc).isoformat(),
             "app_version": APP_VERSION,
@@ -554,6 +797,7 @@ def main(page: ft.Page):
             "dashboard_period": state.dashboard_period,
             "dashboard_anchor": state.dashboard_anchor,
             "period_summary": state.timelog_period_summary,
+            "history": history,
             "daily_totals": [
                 {
                     "day": item.get("day", ""),
@@ -563,6 +807,8 @@ def main(page: ft.Page):
                 for item in (state.timelog_daily_totals or [])
             ],
         }
+        # Prima di salvarla o inviarla: niente nome ne' numero dipendente.
+        report = redact_personal_data(report)
         report["report_id"] = build_report_id(report)
         state.last_report = report
         state.last_report_id = report["report_id"]
@@ -581,7 +827,8 @@ def main(page: ft.Page):
         text = build_report_text(state.last_report)
         try:
             await page.clipboard.set(text)
-        except Exception:
+        # Copia di comodita': se fallisce, WhatsApp parte comunque.
+        except Exception:  # nosec B110
             pass
         whatsapp_url = build_whatsapp_report_url(BUG_REPORT_WHATSAPP_NUMBER, text)
         if whatsapp_url:
@@ -672,14 +919,20 @@ def main(page: ft.Page):
     async def clear_credentials() -> None:
         account_to_clear = state.account_id
         try:
+            await preferences.remove(settings_key(account_to_clear))
+            state.earnings_settings = None
             await credential_store.clear_credentials(
                 page=page,
+                vault=state.vault,
                 preferences=preferences,
             )
             await ensure_timelog_repository()
             await state.timelog_repository.clear_account_data(
                 account_id=account_to_clear,
             )
+            clear_saved_reports(reports_base_dir())
+            state.saved_reports = []
+            state.last_report = {}
         except RuntimeError as exc:
             set_lock_status(str(exc), ft.Colors.RED_700)
             return
@@ -692,11 +945,13 @@ def main(page: ft.Page):
 
         state.credentials_available = False
         state.cached_username = ""
-        state.cached_password = ""
+        # Svuota la password in memoria (non e' una password scritta nel codice).
+        state.cached_password = ""  # nosec B105
         state.account_id = "default"
         state.session_unlocked = False
         state.background_stats_started = False
-        state.gate_offer_shown = False
+        stop_history_sync()
+        state.web_history.reset()
         if state.username_field_ref.current is not None:
             state.username_field_ref.current.value = ""
         if state.password_field_ref.current is not None:
@@ -720,23 +975,18 @@ def main(page: ft.Page):
             ft.Colors.BLUE_700,
         )
 
-        gate_ok = await credential_store.verify_gate(
-            page=page,
-            gate_storage=state.gate_storage,
-            preferences=preferences,
-        )
-        if not gate_ok:
-            set_lock_status(
-                "Autenticazione non riuscita. Riprova o inserisci la password.",
-                ft.Colors.RED_700,
-            )
-            return
-
         try:
             username, password = await credential_store.load_credentials(
                 page=page,
+                vault=state.vault,
                 preferences=preferences,
             )
+        except VaultLockedError:
+            set_lock_status(
+                "Verifica non riuscita. Riprova o inserisci la password.",
+                ft.Colors.RED_700,
+            )
+            return
         except RuntimeError as exc:
             set_lock_status(str(exc), ft.Colors.RED_700)
             return
@@ -762,23 +1012,31 @@ def main(page: ft.Page):
     async def logout() -> None:
         account_to_clear = state.account_id
         try:
+            await preferences.remove(settings_key(account_to_clear))
+            state.earnings_settings = None
             await credential_store.clear_credentials(
                 page=page,
+                vault=state.vault,
                 preferences=preferences,
             )
             await ensure_timelog_repository()
             await state.timelog_repository.clear_account_data(
                 account_id=account_to_clear,
             )
+            clear_saved_reports(reports_base_dir())
+            state.saved_reports = []
+            state.last_report = {}
         except Exception as exc:
             set_web_status(f"Logout parziale: pulizia locale non riuscita: {exc}")
         state.credentials_available = False
         state.cached_username = ""
-        state.cached_password = ""
+        # Svuota la password in memoria (non e' una password scritta nel codice).
+        state.cached_password = ""  # nosec B105
         state.account_id = "default"
         state.session_unlocked = False
         state.background_stats_started = False
-        state.gate_offer_shown = False
+        stop_history_sync()
+        state.web_history.reset()
         await go_to(ROUTE_LOCK)
 
     async def open_vault() -> None:
@@ -848,6 +1106,20 @@ def main(page: ft.Page):
             return
         await state.webview_ref.current.load_request(credential_store.login_url)
 
+    async def webview_back() -> None:
+        # Tasto back nel diario: pagina precedente del portale. Se non c'e'
+        # niente prima (o prima c'e' il login) non succede nulla.
+        webview = state.webview_ref.current
+        if webview is None or not state.web_history.can_go_back():
+            return
+        try:
+            if not await webview.can_go_back():
+                return
+            state.web_history.went_back()
+            await webview.go_back()
+        except Exception as exc:
+            set_web_status(f"Indietro non riuscito: {exc}")
+
     async def refresh_webview() -> None:
         if state.webview_ref.current is None:
             return
@@ -881,6 +1153,7 @@ def main(page: ft.Page):
 
     def on_url_change(e: ft.ControlEvent) -> None:
         state.last_loaded_url = e.data or credential_store.login_url
+        state.web_history.visit(e.data)
         set_web_status(f"Pagina corrente: {state.last_loaded_url}")
         if state.session_unlocked and "/login" not in (state.last_loaded_url or ""):
             page.run_task(start_background_stats_sync)
@@ -960,13 +1233,13 @@ def main(page: ft.Page):
             on_report_bug=report_bug,
             on_logout=logout,
             on_open_vault=open_vault,
-            on_toggle_biometric=toggle_biometric_gate,
             on_page_started=on_page_started,
             on_page_ended=on_page_ended,
             on_progress=on_progress,
             on_url_change=on_url_change,
             on_web_resource_error=on_web_error,
             on_console_message=on_console_message,
+            on_back=webview_back,
         )
 
     def build_views() -> None:
@@ -1004,6 +1277,7 @@ def main(page: ft.Page):
                     on_shift_period=shift_dashboard_period,
                     on_reset_period=reset_dashboard_period,
                     on_refresh_stats=sync_dashboard_period,
+                    on_edit_earnings=open_earnings_dialog,
                 )
             )
             page.drawer = None
