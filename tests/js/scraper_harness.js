@@ -297,5 +297,39 @@ window.$nuxt = {
     secret_leaked: JSON.stringify(viaToken).includes("s3cr3tT0k"),
   };
 
+  // Un mese di storico alla volta: la seconda richiesta, mentre la prima
+  // e' in corso, non parte.
+  window.fetch = fakeFetch("", []);
+  t.installAuthSniffer();
+  const beforeBusy = emitted.length;
+  const first = app.collectStats({ ...augustOptions, month: "2026-08" });
+  const busyDuring = app.historyBusy();
+  await app.collectStats({ ...augustOptions, month: "2026-07", from: "2026-07-01", to: "2026-07-31" });
+  await first;
+  const months = emitted
+    .slice(beforeBusy)
+    .filter((line) => line.startsWith("GEOINROAD_APP::STATS::"))
+    .map((line) => JSON.parse(line.slice("GEOINROAD_APP::STATS::".length)).debug.history_month);
+  results.history_busy = { busy_during: busyDuring, busy_after: app.historyBusy(), months };
+
+  // rc2: il segno "occupato" resiste a una nuova iniezione dello script.
+  window.fetch = fakeFetch("", []);
+  const running = app.collectStats({ ...augustOptions, month: "2026-08" });
+  vm.runInContext(source, context);
+  const reinjected = window.GeoinroadApp;
+  results.history_busy_reinjected = reinjected.historyBusy();
+  await running;
+  results.history_busy_reinjected_after = reinjected.historyBusy();
+
+  // rc2: una richiesta che non risponde mai scade.
+  let expired = "";
+  try {
+    await t.withTimeout(new Promise(() => {}), 20);
+  } catch (error) {
+    expired = String(error);
+  }
+  results.request_timeout = expired;
+  results.request_ok_in_time = await t.withTimeout(Promise.resolve("ok"), 20);
+
   process.stdout.write(JSON.stringify(results));
 })();
