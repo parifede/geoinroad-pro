@@ -402,7 +402,9 @@ def main(page: ft.Page):
             )
         except Exception as exc:
             # Pagina che non risponde: il controllo di ogni minuto la ricarica.
-            set_web_status(f"Iniezione script non riuscita: {exc}")
+            # Solo il tipo di errore: il testo potrebbe contenere lo script,
+            # cioe' utente e password, e la riga di stato va nei report bug.
+            set_web_status(f"Iniezione script non riuscita ({type(exc).__name__}).")
             return
         state.autologin_injected = True
         set_web_status("Script JS iniettato: auto-login e menu rapido pronti.")

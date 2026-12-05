@@ -158,6 +158,18 @@ class BugReportPrivacyTest(unittest.TestCase):
         # Il report originale non viene modificato.
         self.assertIn("Mario", report["last_stats_debug"]["text_sample"])
 
+    def test_injection_errors_never_show_the_script(self):
+        # 1.4.1: lo script contiene utente e password; il testo di un errore
+        # della WebView puo' ripeterlo, e la riga di stato va nei report bug.
+        source = Path("main.py").read_text(encoding="utf-8")
+        body = re.search(
+            r"async def inject_automation\(\) -> None:\n(?P<body>.*?)(?=\n    [a-z_]+ = |\n    async def |\n    def )",
+            source,
+            flags=re.S,
+        ).group("body")
+        self.assertIn("type(exc).__name__", body)
+        self.assertNotRegex(body, r"\{exc\}|\{exc!|str\(exc\)")
+
     def test_bug_report_is_redacted_before_saving_or_sending(self):
         source = Path("main.py").read_text(encoding="utf-8")
         body = re.search(

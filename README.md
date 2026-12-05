@@ -33,7 +33,7 @@ Non sostituisce il portale: lo usa al posto tuo e mette in ordine le informazion
 ### 1. Scarica l'APK
 
 1. Dal telefono apri la pagina [Releases](https://github.com/parifede/geoinroad-pro/releases/latest).
-2. Nella versione più recente, sotto **Assets**, tocca il file che finisce con `.apk` (per esempio `geoinroad-pro-v1.4.0.apk`). Lascia stare le versioni segnate **Pre-release**: sono di prova.
+2. Nella versione più recente, sotto **Assets**, tocca il file che finisce con `.apk` (per esempio `geoinroad-pro-v1.4.1.apk`). Lascia stare le versioni segnate **Pre-release**: sono di prova.
 3. Aspetta la fine del download (circa 75 MB).
 
 ### 2. Consenti l'installazione da origini sconosciute
@@ -159,7 +159,7 @@ direttamente (serve consentire l'installazione da origini sconosciute).
 Un tag con suffisso, ad esempio `v1.2.0-rc1`, viene pubblicato come
 pre-release di prova.
 
-## Sicurezza e test (versione 1.4)
+## Sicurezza e test (versione 1.4.1)
 
 Prima della versione 1.4 l'app è stata controllata seguendo gli standard
 ufficiali per le app mobili: **OWASP MASVS v2** (lo standard di verifica
@@ -204,6 +204,17 @@ note nelle librerie).
    conteneva un estratto della pagina del portale (con il nome) e il numero
    dipendente. Ora vengono tolti prima di salvarla o inviarla.
 
+### Ricontrollo per la 1.4.1
+
+Prima della 1.4.1 i controlli sono stati rifatti, con attenzione alle parti
+nuove (domande alla pagina del portale, risposte via console, tempi
+massimi). Bandit: nessun problema; pip-audit: 0 vulnerabilità note.
+
+5. **Messaggio di errore troppo dettagliato.** Se l'inserimento dello script
+   di accesso falliva, il testo dell'errore finiva nella riga di stato (e
+   quindi nella segnalazione bug); in alcuni casi quel testo può ripetere lo
+   script, con utente e password. Ora si scrive solo il tipo di errore.
+
 ### Limiti noti, accettati
 
 - Lo storico delle ore è salvato sul telefono in un database **non cifrato**,
@@ -212,10 +223,14 @@ note nelle librerie).
 - Alcune cose si possono verificare solo su un telefono vero (impronta,
   aggiornamento, rete assente): si fanno a mano prima di ogni release, con la
   lista qui sotto.
+- L'app accetta i messaggi dello script (dati, comandi del menu) da qualsiasi
+  pagina aperta nel diario, non solo dal portale. Una pagina esterna costruita
+  apposta, aperta da un link, potrebbe inserire ore false o chiedere il
+  logout. Improbabile; la correzione è prevista per la 1.5.
 
 ### Test
 
-- **198 test automatici**, che girano a ogni modifica e prima di ogni build.
+- **199 test automatici**, che girano a ogni modifica e prima di ogni build.
   Coprono credenziali e migrazione, sigle e ore di ogni tipo di giornata,
   storico, stima, tasto back e controlli di sicurezza. I 3 test "saltati"
   richiedono la build dell'APK e girano solo lì.
@@ -250,12 +265,14 @@ Rimaste fuori dalla 1.4 di proposito. Nessuna è ancora decisa.
 - **Malattia al 70%** nella stima, invece che contata piena.
 - **Calendario del portale aperto alla data giusta**, invece di andare
   indietro una settimana alla volta (per il tasto aggiorna sui periodi vecchi).
-- **Ripartenza automatica quando torna la rete, da verificare**: nella 1.4.1
-  lo storico riprova da solo quando la rete va e viene. Resta da verificare
-  il caso dell'app aperta senza rete fin dall'inizio, che dovrebbe ripartire
-  grazie al tempo massimo messo sulle domande alla pagina del portale. Se
-  non riparte, la segnalazione bug ora mostra lo stato del controllo
-  ("watchdog").
+- **Messaggi accettati solo dal portale**: ignorare i messaggi dello script
+  che arrivano da pagine fuori da `geoinroad.dimetior.com` (vedi "Limiti
+  noti"). Tocca tutti i dati della pagina: va provato bene sul telefono.
+- **Apertura senza rete, da riprovare**: nella 1.4.1 lo storico riprova da
+  solo quando la rete va e viene (provato). Il caso dell'app aperta senza
+  rete fin dall'inizio dovrebbe ripartire da solo grazie al controllo di
+  ogni minuto, ora corretto; se non riparte, la segnalazione bug mostra cosa
+  vede il controllo ("watchdog").
 - **Sblocco con impronta facoltativo**: un interruttore per disattivarlo.
   Serve un secondo vault senza impronta; va provato bene sul telefono.
 - **Avviso nei report** quando la pagina del portale e i suoi dati non sono
