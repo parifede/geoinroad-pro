@@ -88,6 +88,8 @@ class AppState:
     autologin_injected: bool = False
     login_failure_notified: bool = False
     background_stats_started: bool = False
+    # Sincronizzazione del mese in corso partita e non ancora tornata.
+    background_stats_pending: bool = False
     # Verifica impronta/PIN annullata o fallita: la schermata di accesso
     # offre il pulsante per riprovare.
     gate_locked: bool = False
@@ -132,6 +134,8 @@ class AppState:
     history_late: dict = field(default_factory=dict)
     # Sveglia lo storico che aspetta la rete (la usa la rotellina).
     history_wake: asyncio.Event = field(default_factory=asyncio.Event)
+    # id domanda -> future in attesa della risposta della pagina (ask_page).
+    page_answers: dict = field(default_factory=dict)
     # Ultimo esito del controllo di ogni minuto (per la segnalazione bug).
     watchdog_last: str = ""
     database_path: str = ""

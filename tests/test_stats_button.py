@@ -19,7 +19,7 @@ class StatsButtonTest(unittest.TestCase):
         # non deve piu' dipendere da page.route == ROUTE_WEBVIEW.
         self.assertIn("webview_is_live()", body)
         self.assertNotIn("page.route == ROUTE_WEBVIEW", body)
-        self.assertIn("run_javascript", body)
+        self.assertIn("answer = await ask_page(", body)
         self.assertIn("collectStats({options_json})", body)
         self.assertIn('options["from"] = from_date', body)
         self.assertIn("return 'missing'", body)

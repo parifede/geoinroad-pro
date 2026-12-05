@@ -1,5 +1,6 @@
 import asyncio
 import json
+import secrets
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -50,7 +51,12 @@ from services.bug_report import (
     redact_personal_data,
     save_report,
 )
-from services.js_bridge import build_auto_login_script, is_portal_url
+from services.js_bridge import (
+    build_auto_login_script,
+    build_page_question,
+    is_portal_url,
+    parse_page_answer,
+)
 from views.dashboard import build_dashboard_view, build_earnings_dialog
 from views.lock_screen import build_lock_screen
 from views.report_screen import build_report_view
@@ -67,6 +73,8 @@ _WATCHDOG_SECONDS = 60.0
 # Nessuna domanda alla pagina del portale puo' restare appesa: su una
 # pagina non caricata la risposta potrebbe non arrivare mai.
 _JS_CALL_TIMEOUT_SECONDS = 15.0
+# Storico: ogni quanto richiedere se lo script ha finito il mese precedente.
+_HISTORY_BUSY_POLL_SECONDS = 5.0
 _SYNC_TIMEOUT_SECONDS = 120.0
 
 OFFLINE_MESSAGE = (
@@ -202,24 +210,41 @@ def main(page: ft.Page):
         if state.session_unlocked:
             page.run_task(connection_watchdog)
 
-    async def portal_bridge_ready() -> bool:
-        if state.webview_ref.current is None:
-            return False
+    async def ask_page(body: str) -> str:
+        """Esegue `body` (corpo di una funzione JS) nella pagina e ne
+        restituisce la risposta, o "" se non arriva entro 15 secondi.
+
+        run_javascript della WebView non restituisce mai il risultato (in
+        1.4.0-1.4.1 rc1 l'app lo leggeva: era sempre vuoto). La risposta
+        torna come messaggio di console, vedi on_console_message.
+        """
+        webview = state.webview_ref.current
+        if webview is None:
+            return ""
+        ask_id = secrets.token_hex(4)
+        future = asyncio.get_running_loop().create_future()
+        state.page_answers[ask_id] = future
+
+        async def ask() -> str:
+            await webview.run_javascript(build_page_question(ask_id, body))
+            return await future
+
         try:
-            result = await asyncio.wait_for(
-                state.webview_ref.current.run_javascript(
-                    "(function(){return window.GeoinroadApp&&window.GeoinroadApp.collectStats?'ok':'missing';})()"
-                ),
-                timeout=_JS_CALL_TIMEOUT_SECONDS,
-            )
-        except asyncio.TimeoutError:
+            return str(await asyncio.wait_for(ask(), timeout=_JS_CALL_TIMEOUT_SECONDS))
+        except Exception:
+            return ""
+        finally:
+            state.page_answers.pop(ask_id, None)
+
+    async def portal_bridge_ready() -> bool:
+        answer = await ask_page(
+            "return window.GeoinroadApp&&window.GeoinroadApp.collectStats?'ok':'missing';"
+        )
+        ready = answer == "ok"
+        if not answer:
             state.watchdog_last = f"{datetime.now():%H:%M} pagina senza risposta"
-            return False
-        except Exception as exc:
-            state.watchdog_last = f"{datetime.now():%H:%M} errore: {str(exc)[:60]}"
-            return False
-        ready = "ok" in str(result)
-        state.watchdog_last = f"{datetime.now():%H:%M} portale {'pronto' if ready else 'assente'}"
+        else:
+            state.watchdog_last = f"{datetime.now():%H:%M} portale {'pronto' if ready else 'assente'}"
         return ready
 
     def set_connection_status(message: str) -> None:
@@ -244,6 +269,9 @@ def main(page: ft.Page):
                     break
                 if not webview_is_live():
                     continue
+                if not is_portal_url(state.last_loaded_url):
+                    # Pagina esterna (link): non e' assenza di rete.
+                    continue
                 if not await portal_bridge_ready():
                     missing_checks += 1
                     set_connection_status(OFFLINE_MESSAGE)
@@ -261,7 +289,10 @@ def main(page: ft.Page):
                 set_connection_status("")
                 if not state.background_stats_started:
                     page.run_task(start_background_stats_sync)
-                elif state.history_paused and not state.history_running:
+                elif not state.history_running and not state.background_stats_pending:
+                    # Storico fermo (es. pagina ricaricata a meta'): riparte.
+                    # Se e' gia' completo finisce subito. Non mentre si
+                    # aggiorna il mese in corso: lo fa partire quella.
                     page.run_task(run_history_sync)
         finally:
             state.watchdog_running = False
@@ -328,20 +359,18 @@ def main(page: ft.Page):
         state.background_stats_started = True
         set_web_status("Aggiornamento statistiche in background avviato.")
         await asyncio.sleep(1.0)
-        try:
-            result = await state.webview_ref.current.run_javascript(
-                "(function(){"
-                "if(!window.GeoinroadApp||!window.GeoinroadApp.collectStats){return 'missing';}"
-                "window.GeoinroadApp.collectStats({background:true});"
-                "return 'started';"
-                "})()"
-            )
-            if "missing" in str(result):
-                state.background_stats_started = False
-                set_web_status("Scraping rimandato: bridge non ancora pronto.")
-        except RuntimeError as exc:
+        answer = await ask_page(
+            "if(!window.GeoinroadApp||!window.GeoinroadApp.collectStats){return 'missing';}"
+            "window.GeoinroadApp.collectStats({background:true});"
+            "return 'started';"
+        )
+        if answer != "started":
+            # Portale non pronto (o pagina muta): il controllo di ogni
+            # minuto la rifa' partire quando il portale c'e'.
             state.background_stats_started = False
-            set_web_status(f"Aggiornamento statistiche rimandato: {exc}")
+            set_web_status("Aggiornamento statistiche rimandato: portale non pronto.")
+            return
+        state.background_stats_pending = True
 
     async def inject_automation() -> None:
         if page.web:
@@ -366,7 +395,15 @@ def main(page: ft.Page):
             username=state.cached_username,
             password=state.cached_password,
         )
-        await state.webview_ref.current.run_javascript(script)
+        try:
+            await asyncio.wait_for(
+                state.webview_ref.current.run_javascript(script),
+                timeout=_JS_CALL_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            # Pagina che non risponde: il controllo di ogni minuto la ricarica.
+            set_web_status(f"Iniezione script non riuscita: {exc}")
+            return
         state.autologin_injected = True
         set_web_status("Script JS iniettato: auto-login e menu rapido pronti.")
         page.run_task(start_background_stats_sync)
@@ -492,6 +529,7 @@ def main(page: ft.Page):
         # sta gia' aspettando la rete, riprova adesso invece di aspettare.
         if not payload_is_complete(payload):
             return
+        set_connection_status("")
         if state.history_running:
             state.history_wake.set()
         else:
@@ -505,6 +543,8 @@ def main(page: ft.Page):
         state.last_stats_debug = payload.get("debug", {}) if payload else {}
         is_background = bool((payload.get("debug") or {}).get("background_sync")) if payload else False
         is_quick_response = bool((payload.get("debug") or {}).get("quick_response")) if payload else False
+        if is_background and not is_quick_response:
+            state.background_stats_pending = False
         if is_quick_response and not is_background:
             set_web_status("Statistiche rapide ricevute, attendo il report completo.")
             state.scraped_stats = payload or {}
@@ -521,6 +561,8 @@ def main(page: ft.Page):
                 page.run_task(run_history_sync)
             else:
                 resume_history_after_button(payload)
+                if show_dashboard_over_live_webview():
+                    return
                 await go_to(ROUTE_DASHBOARD)
             return
         payload = dict(payload)
@@ -614,21 +656,31 @@ def main(page: ft.Page):
                 "month": month,
             }
         )
+        loop = asyncio.get_running_loop()
+        busy_until = loop.time() + _HISTORY_MONTH_TIMEOUT_SECONDS
+
+        def still_ours() -> bool:
+            return state.session_unlocked and state.account_id == account
         try:
-            # Se lo script sta ancora scaricando un mese (anche questo, dopo
-            # un "tempo scaduto"), non ne parte un altro: si aspetta quello.
-            result = await asyncio.wait_for(
-                state.webview_ref.current.run_javascript(
-                    "(function(){"
+            while True:
+                answer = await ask_page(
                     "if(!window.GeoinroadApp||!window.GeoinroadApp.collectStats){return 'missing';}"
                     "if(window.GeoinroadApp.historyBusy&&window.GeoinroadApp.historyBusy()){return 'busy';}"
                     f"window.GeoinroadApp.collectStats({options});"
                     "return 'started';"
-                    "})()"
-                ),
-                timeout=_JS_CALL_TIMEOUT_SECONDS,
-            )
-            if "missing" in str(result):
+                )
+                if answer == "started":
+                    break
+                if answer == "busy" and loop.time() < busy_until and still_ours():
+                    # Lo script sta ancora scaricando un mese (arrivato
+                    # "fuori tempo"): non ne parte un altro, si aspetta quello.
+                    await asyncio.sleep(_HISTORY_BUSY_POLL_SECONDS)
+                    continue
+                if not answer:
+                    # Pagina muta: se il mese partiva lo stesso, arrivera'
+                    # dopo e si salva comunque.
+                    state.history_late[month] = account
+                # Portale non caricato: inutile aspettare 3 minuti.
                 return {}
             return await asyncio.wait_for(future, timeout=_HISTORY_MONTH_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
@@ -640,6 +692,8 @@ def main(page: ft.Page):
             state.history_waiters.pop(month, None)
 
     def stop_history_sync() -> None:
+        # Lo storico che aspetta (rete, pausa) si sveglia e vede lo stop.
+        state.history_wake.set()
         for _, future in list(state.history_waiters.values()):
             if not future.done():
                 future.set_result({})
@@ -726,14 +780,12 @@ def main(page: ft.Page):
                     options["to"] = to_date
                 options_json = json.dumps(options)
                 set_web_status("Raccolta statistiche lavoro avviata dal menu.")
-                result = await state.webview_ref.current.run_javascript(
-                    "(function(){"
+                answer = await ask_page(
                     "if(!window.GeoinroadApp||!window.GeoinroadApp.collectStats){return 'missing';}"
                     f"window.GeoinroadApp.collectStats({options_json});"
                     "return 'started';"
-                    "})()"
                 )
-                if "missing" in str(result):
+                if answer != "started":
                     set_web_status("Bridge statistiche non pronto, apro i dati locali.")
                     state.sync_in_progress = False
                     state.dashboard_status = SYNC_NOT_READY_MESSAGE
@@ -1017,6 +1069,7 @@ def main(page: ft.Page):
         state.account_id = "default"
         state.session_unlocked = False
         state.background_stats_started = False
+        state.background_stats_pending = False
         stop_history_sync()
         state.web_history.reset()
         if state.username_field_ref.current is not None:
@@ -1102,6 +1155,7 @@ def main(page: ft.Page):
         state.account_id = "default"
         state.session_unlocked = False
         state.background_stats_started = False
+        state.background_stats_pending = False
         stop_history_sync()
         state.web_history.reset()
         await go_to(ROUTE_LOCK)
@@ -1178,6 +1232,16 @@ def main(page: ft.Page):
 
     def on_page_started(e: ft.ControlEvent) -> None:
         state.last_loaded_url = e.data or credential_store.login_url
+        # Pagina nuova (ricarica, reindirizzamento): lo script di prima e'
+        # sparito con le sue richieste. Il mese in attesa non arrivera' piu':
+        # torna subito nella borsa invece di aspettare 3 minuti; la
+        # sincronizzazione del mese in corso ripartira' col nuovo script.
+        for _, future in list(state.history_waiters.values()):
+            if not future.done():
+                future.set_result({})
+        if state.background_stats_pending:
+            state.background_stats_pending = False
+            state.background_stats_started = False
         set_web_status(f"Caricamento in corso: {state.last_loaded_url}")
         set_web_progress(5)
 
@@ -1206,6 +1270,15 @@ def main(page: ft.Page):
             page.run_task(start_background_stats_sync)
 
     def on_console_message(e) -> None:
+        answer = parse_page_answer(getattr(e, "message", ""))
+        if answer is not None:
+            # Risposta a ask_page: non sostituisce l'ultimo messaggio vero
+            # (quello che serve nella segnalazione bug).
+            ask_id, value = answer
+            future = state.page_answers.get(ask_id)
+            if future is not None and not future.done():
+                future.set_result(value)
+            return
         state.last_console_message = getattr(e, "message", "")
         if not state.last_console_message:
             return

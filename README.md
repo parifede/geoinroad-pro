@@ -215,7 +215,7 @@ note nelle librerie).
 
 ### Test
 
-- **179 test automatici**, che girano a ogni modifica e prima di ogni build.
+- **198 test automatici**, che girano a ogni modifica e prima di ogni build.
   Coprono credenziali e migrazione, sigle e ore di ogni tipo di giornata,
   storico, stima, tasto back e controlli di sicurezza. I 3 test "saltati"
   richiedono la build dell'APK e girano solo lì.

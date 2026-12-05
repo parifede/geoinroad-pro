@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
-from app_config import LOGIN_URL
+from app_config import ANSWER_PREFIX, LOGIN_URL
 
 # Unico sito su cui lo script con le credenziali puo' girare.
 PORTAL_HOST = urlparse(LOGIN_URL).hostname or ""
@@ -16,6 +16,33 @@ def is_portal_url(url: str) -> bool:
     except ValueError:
         return False
     return parsed.scheme == "https" and parsed.hostname == PORTAL_HOST
+
+
+def build_page_question(ask_id: str, body: str) -> str:
+    """Domanda alla pagina: `body` e' il corpo di una funzione JS che
+    restituisce una stringa.
+
+    La WebView di Flet (0.84) esegue il JavaScript ma non restituisce mai il
+    risultato: la risposta torna come messaggio di console, la stessa strada
+    dei dati delle statistiche, che sul telefono funziona.
+    """
+    label = json.dumps(f"{ANSWER_PREFIX}{ask_id}::")
+    return (
+        "(function(){var r='';"
+        f"try{{r=String((function(){{{body}}})());}}catch(e){{r='error';}}"
+        f"console.log({label}+r);"
+        "})()"
+    )
+
+
+def parse_page_answer(message: str) -> tuple[str, str] | None:
+    """(id, risposta) da un messaggio di console, o None se non e' una risposta."""
+    if not str(message or "").startswith(ANSWER_PREFIX):
+        return None
+    ask_id, sep, value = message[len(ANSWER_PREFIX):].partition("::")
+    if not sep or not ask_id:
+        return None
+    return ask_id, value
 
 
 def load_script_asset(filename: str) -> str:

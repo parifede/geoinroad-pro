@@ -110,6 +110,18 @@ class ScraperBehaviorTest(unittest.TestCase):
         # e' partita: un solo payload, quello di agosto.
         self.assertEqual(busy["months"], ["2026-08"])
 
+    def test_history_busy_survives_a_new_injection(self):
+        self.assertTrue(self.results["history_busy_reinjected"])
+        self.assertFalse(self.results["history_busy_reinjected_after"])
+
+    def test_portal_requests_cannot_hang(self):
+        self.assertIn("timeout 20 ms", self.results["request_timeout"])
+        self.assertEqual(self.results["request_ok_in_time"], "ok")
+        script = Path("assets/auto_login.js").read_text(encoding="utf-8")
+        self.assertIn("withTimeout(axios.$get(path), requestTimeoutMs)", script)
+        self.assertIn("withTimeout(doFetch(path, options), requestTimeoutMs)", script)
+        self.assertIn("withTimeout(response.json(), requestTimeoutMs)", script)
+
     def test_default_hours_are_counted_once_per_day(self):
         self.assertEqual(self.results["default_rows_per_day"], 1)
 

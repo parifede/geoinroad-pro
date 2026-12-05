@@ -312,5 +312,24 @@ window.$nuxt = {
     .map((line) => JSON.parse(line.slice("GEOINROAD_APP::STATS::".length)).debug.history_month);
   results.history_busy = { busy_during: busyDuring, busy_after: app.historyBusy(), months };
 
+  // rc2: il segno "occupato" resiste a una nuova iniezione dello script.
+  window.fetch = fakeFetch("", []);
+  const running = app.collectStats({ ...augustOptions, month: "2026-08" });
+  vm.runInContext(source, context);
+  const reinjected = window.GeoinroadApp;
+  results.history_busy_reinjected = reinjected.historyBusy();
+  await running;
+  results.history_busy_reinjected_after = reinjected.historyBusy();
+
+  // rc2: una richiesta che non risponde mai scade.
+  let expired = "";
+  try {
+    await t.withTimeout(new Promise(() => {}), 20);
+  } catch (error) {
+    expired = String(error);
+  }
+  results.request_timeout = expired;
+  results.request_ok_in_time = await t.withTimeout(Promise.resolve("ok"), 20);
+
   process.stdout.write(JSON.stringify(results));
 })();

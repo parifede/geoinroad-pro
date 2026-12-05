@@ -22,6 +22,8 @@ STATS_PREFIX = f"{CONSOLE_PREFIX}STATS::"
 STATUS_PREFIX = f"{CONSOLE_PREFIX}STATUS::"
 ERROR_PREFIX = f"{CONSOLE_PREFIX}ERROR::"
 ACTION_PREFIX = f"{CONSOLE_PREFIX}ACTION::"
+# Risposte della pagina alle domande dell'app (vedi ask_page in main.py).
+ANSWER_PREFIX = f"{CONSOLE_PREFIX}ANSWER::"
 
 # Nomi invariati rispetto al cancello della 1.3: e' lo stesso vault, cosi'
 # chi lo aveva attivato riusa la chiave gia' creata.

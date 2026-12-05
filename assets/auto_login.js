@@ -974,12 +974,24 @@
     }
   }
 
+  // Nessuna richiesta al portale puo' restare appesa: con la rete mobile
+  // una risposta puo' non arrivare mai, e lo storico restava fermo su quel
+  // mese ("occupato") finche' non si chiudeva l'app.
+  const requestTimeoutMs = 30000;
+  function withTimeout(promise, ms) {
+    let timer = null;
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("timeout " + ms + " ms")), ms);
+    });
+    return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+  }
+
   async function portalClient(debug) {
     installAuthSniffer();
     const axios = await waitForPortalApi(3000);
     if (axios) {
       debug.api_via = "nuxt";
-      return { get: (path) => axios.$get(path) };
+      return { get: (path) => withTimeout(axios.$get(path), requestTimeoutMs) };
     }
     if (typeof window.fetch !== "function") return null;
     const stored = storedAuth();
@@ -998,13 +1010,22 @@
         tried.add(header);
         const headers = { Accept: "application/json" };
         if (header) headers.Authorization = header;
-        const response = await doFetch(path, { credentials: "include", headers });
+        const options = { credentials: "include", headers };
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        if (controller) options.signal = controller.signal;
+        let response;
+        try {
+          response = await withTimeout(doFetch(path, options), requestTimeoutMs);
+        } catch (error) {
+          if (controller) controller.abort();
+          throw error;
+        }
         lastStatus = response.status;
         debug.api_status = response.status;
         if (response.ok) {
           portalAuth.working = [label, header];
           debug.api_via = "fetch:" + label;
-          return response.json();
+          return withTimeout(response.json(), requestTimeoutMs);
         }
         if (response.status !== 401 && response.status !== 403) break;
       }
@@ -1598,17 +1619,19 @@
     findPreviousWeekControl,
     installAuthSniffer,
     portalAuth,
+    withTimeout,
   };
   // Un solo mese di storico alla volta: se l'app richiede un mese mentre
   // il precedente e' ancora in corso (rete lenta), non ne parte un secondo.
-  let historyBusyMonth = "";
+  // Il segno sta su window: se lo script viene iniettato di nuovo nella
+  // stessa pagina, il mese in corso resta visibile.
   window.GeoinroadApp.historyBusy = function () {
-    return !!historyBusyMonth;
+    return !!window.__geoinroadHistoryBusy;
   };
   window.GeoinroadApp.collectStats = async function (options = {}) {
     if (options.history) {
-      if (historyBusyMonth) return;
-      historyBusyMonth = String(options.month || "?");
+      if (window.__geoinroadHistoryBusy) return;
+      window.__geoinroadHistoryBusy = String(options.month || "?");
     }
     try {
       const quickPayload = extractCandidateStats();
@@ -1644,7 +1667,7 @@
       };
       emit(statsPrefix, fallback);
     } finally {
-      if (options.history) historyBusyMonth = "";
+      if (options.history) window.__geoinroadHistoryBusy = "";
     }
   };
 

@@ -241,28 +241,20 @@ async def run_history(
 
     "Borsa" dei mesi da riprovare: un mese che non arriva viene messo da
     parte e si va avanti col successivo; prima di ogni mese nuovo si
-    riprovano tutti quelli nella borsa. Nessun limite di tentativi: un mese
-    resta nella borsa finche' non arriva (e se l'app si chiude, alla
-    riapertura risulta ancora da scaricare).
+    riprovano quelli nella borsa. Nessun limite di tentativi: un mese resta
+    nella borsa finche' non arriva (e se l'app si chiude, alla riapertura
+    risulta ancora da scaricare).
 
-    Senza connessione: dopo due fallimenti di rete di fila non si corre a
-    vuoto sui mesi; si aspetta (10 s, 30 s, 1 min, 2 min...) provando solo
-    il primo della borsa, e appena risponde si riparte con tutto.
+    Se falliscono due mesi DIVERSI di fila (rete assente, portale in
+    errore) non si corre a vuoto: si aspetta (10 s, 30 s, 1 min, 2 min...) e
+    si prova un mese solo, prima uno nuovo e poi a turno quelli della borsa,
+    cosi' un mese difettoso non blocca mai gli altri. Al primo mese che
+    arriva si riparte con tutto.
     """
     bag: list[str] = []
-    network_failures = 0
+    streak = 0  # mesi diversi falliti di fila
+    last_failed = ""
     waits = 0
-
-    async def attempt(month: str) -> str:
-        payload = await collect_month(month)
-        if not is_active():
-            return "stopped"
-        if payload_is_complete(payload):
-            await mark_month(month, MONTH_EMPTY if payload_is_empty(payload) else MONTH_DONE)
-            return "ok"
-        if report_failure is not None:
-            report_failure(month, failure_reason(payload))
-        return "month" if failure_is_month_specific(payload) else "network"
 
     def next_wait() -> float:
         nonlocal waits
@@ -270,50 +262,72 @@ async def run_history(
         waits += 1
         return delay
 
+    def succeeded() -> None:
+        nonlocal streak, last_failed, waits
+        streak, last_failed, waits = 0, "", 0
+
+    def failed(month: str) -> None:
+        nonlocal streak, last_failed
+        if month != last_failed:
+            streak += 1
+        last_failed = month
+
+    async def attempt(month: str) -> str:
+        payload = await collect_month(month)
+        if not is_active():
+            return "stopped"
+        if payload_is_complete(payload):
+            await mark_month(month, MONTH_EMPTY if payload_is_empty(payload) else MONTH_DONE)
+            if month in bag:
+                bag.remove(month)
+            succeeded()
+            return "ok"
+        if report_failure is not None:
+            report_failure(month, failure_reason(payload))
+        if month not in bag:
+            bag.append(month)
+        failed(month)
+        return "failed"
+
+    async def new_month() -> str | None:
+        return next_history_month(today(), await fetch_months(), skip=frozenset(bag))
+
     while is_active():
-        # 1. Rete assente: si aspetta e si prova solo il primo della borsa.
-        if network_failures >= 2 and bag:
+        # 1. Troppi errori di fila: si aspetta e si prova un mese solo.
+        if streak >= 2:
             delay = next_wait()
             set_status(network_retry_message(delay))
             await sleep(delay)
             if not is_active():
                 break
-            probe = bag[0]
+            probe = await new_month()
+            if probe is None and bag:
+                # A turno: un mese difettoso non tiene fermi gli altri.
+                probe = bag.pop(0)
+                bag.append(probe)
+            if probe is None:
+                streak = 0
+                continue
             set_status(f"Storico: riprovo {month_label(probe)}...")
-            result = await attempt(probe)
-            if result == "stopped":
+            if await attempt(probe) == "stopped":
                 break
-            if result == "ok":
-                bag.remove(probe)
-                network_failures = 0
-                waits = 0
-            elif result == "month":
-                # Il portale risponde: la rete c'e', il problema e' del mese.
-                network_failures = 0
             continue
 
-        # 2. Borsa: si riprovano tutti i mesi messi da parte.
+        # 2. Borsa: si riprovano i mesi messi da parte.
         for month in list(bag):
             set_status(f"Storico: riprovo {month_label(month)}...")
             result = await attempt(month)
             if result == "stopped":
                 return HISTORY_STOPPED
             if result == "ok":
-                bag.remove(month)
-                network_failures = 0
-                waits = 0
                 await sleep(pause_seconds)
-            elif result == "network":
-                network_failures += 1
-                if network_failures >= 2:
-                    break
-            else:
-                network_failures = 0
-        if network_failures >= 2:
+            elif streak >= 2:
+                break
+        if streak >= 2:
             continue
 
         # 3. Mese nuovo.
-        month = next_history_month(today(), await fetch_months(), skip=frozenset(bag))
+        month = await new_month()
         if month is None:
             if not bag:
                 set_status("")
@@ -331,10 +345,5 @@ async def run_history(
         if result == "stopped":
             return HISTORY_STOPPED
         if result == "ok":
-            network_failures = 0
-            waits = 0
             await sleep(pause_seconds)
-        else:
-            bag.append(month)
-            network_failures = network_failures + 1 if result == "network" else 0
     return HISTORY_STOPPED
