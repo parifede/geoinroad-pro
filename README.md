@@ -226,7 +226,7 @@ massimi). Bandit: nessun problema; pip-audit: 0 vulnerabilità note.
 
 ### Test
 
-- **199 test automatici**, che girano a ogni modifica e prima di ogni build.
+- **202 test automatici**, che girano a ogni modifica e prima di ogni build.
   Coprono credenziali e migrazione, sigle e ore di ogni tipo di giornata,
   storico, stima, tasto back e controlli di sicurezza. I 3 test "saltati"
   richiedono la build dell'APK e girano solo lì.
@@ -276,3 +276,25 @@ Rimaste fuori dalla 1.4 di proposito. Nessuna è ancora decisa.
 ## Note
 
 Questo progetto **non è un prodotto ufficiale Geoin ROAD**. È un caso studio pratico su come migliorare l'esperienza mobile di un portale già esistente senza modificarne il backend.
+
+## Licenza
+
+GEOinROAD - PRO è di **parifede** ed è distribuita con la licenza
+**[PolyForm Noncommercial 1.0.0](LICENSE.md)**: il codice è pubblico da
+leggere, ma non è "open source" e non si può usare per fini commerciali.
+
+In parole semplici:
+
+- ✅ **Puoi** scaricare l'app e il codice, usarli per te, studiarli.
+- ✅ **Puoi** fare un fork, migliorarlo e condividere le modifiche, sempre con
+  questa stessa licenza e lasciando la riga `Required Notice` del file
+  [LICENSE.md](LICENSE.md).
+- ❌ **Un'azienda non può** usare l'app o il codice per i propri fini, né
+  metterli in un suo prodotto o servizio, né venderli.
+
+**Permesso in più dell'autore.** Chi lavora può usare l'app per controllare le
+**proprie** ore, anche durante il lavoro: è un uso personale. Il permesso vale
+per la persona, non per l'azienda per cui lavora.
+
+Le librerie usate dall'app (per esempio Flet) restano sotto le loro licenze.
+Per usi diversi da questi, chiedi all'autore tramite GitHub.

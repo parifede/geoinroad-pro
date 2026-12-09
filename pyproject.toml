@@ -2,6 +2,8 @@
 name = "geoinroad-pro"
 version = "1.4.1"
 description = "Timelog manager per Dimetior"
+license = "PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE.md"]
 dependencies = [
     "flet==0.84.0",
     "flet-webview==0.84.0",
