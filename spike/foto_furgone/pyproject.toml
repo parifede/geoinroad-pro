@@ -1,0 +1,27 @@
+# GIR Prova "leggera": fotocamera + WhatsApp (prove 1 e 2).
+# App separata da GEOinROAD (pacchetto com.geoinroad.gir_prova).
+# Non va mai su master: e' solo per la fase 0 di "Foto furgone".
+[project]
+name = "gir-prova"
+version = "0.1.0"
+description = "Prove per Foto furgone (fase 0)"
+dependencies = [
+    "flet==0.84.0",
+    "flet-camera==0.84.0",
+    # 1.7.0: versione indicata nella issue flet #6336 per le build Android.
+    "pyjnius==1.7.0",
+]
+
+[tool.flet]
+org = "com.geoinroad"
+product = "GIR Prova"
+company = "Geoinroad"
+# Aggiunge solo android.permission.CAMERA (nessun microfono).
+permissions = ["camera"]
+
+[tool.flet.android]
+min_sdk_version = 28
+
+[tool.flet.android.manifest_application]
+"allowBackup" = "false"
+"fullBackupContent" = "false"

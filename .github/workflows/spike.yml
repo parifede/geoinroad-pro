@@ -1,0 +1,88 @@
+name: Prova Foto furgone
+
+# Fase 0 di "Foto furgone": costruisce la mini-app di prova GIR Prova
+# (spike/foto_furgone) in due versioni:
+# - leggera: fotocamera + WhatsApp
+# - completa: fotocamera + WhatsApp + OpenCV, solo 64 bit
+# Sono app separate da GEOinROAD (altro nome di pacchetto), firmate con una
+# chiave di prova: non usa i secret di firma e non crea release ne' tag.
+# Gli APK si scaricano dalla pagina del workflow (sezione Artifacts).
+# Questo file e la cartella spike/ non vanno mai su master.
+on:
+  push:
+    branches:
+      - "claude/**"
+    paths:
+      - "spike/foto_furgone/**"
+      - ".github/workflows/spike.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-spike:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [leggera, completa]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Installa flet
+        run: pip install flet==0.84.0 flet-cli==0.84.0
+
+      - name: Prepara la versione ${{ matrix.variant }}
+        working-directory: spike/foto_furgone
+        run: |
+          if [ "${{ matrix.variant }}" = "completa" ]; then
+            cp pyproject.cv.toml pyproject.toml
+          fi
+          python -m py_compile main.py plate_detect.py sample_images.py
+          grep -E '^(name|product)' pyproject.toml
+
+      - name: Build APK (release)
+        working-directory: spike/foto_furgone
+        run: flet build apk --yes --no-rich-output --skip-flutter-doctor
+
+      - name: Controlla permessi e peso
+        working-directory: spike/foto_furgone
+        run: |
+          APK=$(ls build/apk/*.apk | head -1)
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+          {
+            echo "### GIR Prova (${{ matrix.variant }})"
+            echo "- APK: $(basename "$APK"), $(du -h "$APK" | cut -f1)"
+            echo '```'
+            "$AAPT" dump badging "$APK" | grep -E "^package:|uses-permission|native-code"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          PERMS=$("$AAPT" dump permissions "$APK")
+          echo "$PERMS"
+          if echo "$PERMS" | grep -q "RECORD_AUDIO"; then
+            echo "::error::L'APK chiede il microfono: non deve."
+            exit 1
+          fi
+          echo "$PERMS" | grep -q "android.permission.CAMERA" || {
+            echo "::error::Manca il permesso della fotocamera."
+            exit 1
+          }
+          mkdir -p dist
+          cp "$APK" "dist/gir-prova-${{ matrix.variant }}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gir-prova-${{ matrix.variant }}
+          path: spike/foto_furgone/dist/*.apk
+          retention-days: 14
