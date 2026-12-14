@@ -1,6 +1,7 @@
 # Design: "Foto furgone"
 
-Stato: **proposta**, nessun codice dell'app è stato scritto o modificato.
+Stato: **proposta**, aggiornata con le tue risposte del 14/12 (vedi F).
+Nessun codice dell'app è stato scritto o modificato.
 Versione di partenza: GEOinROAD - PRO 1.4.1 (Flet 0.84.0, Python 3.12).
 Data: 14/12/2026.
 
@@ -104,6 +105,15 @@ scrivo.
 - **Cancellazione dopo X giorni:** si controlla all'apertura dell'app e dopo
   ogni nuovo giro di foto. Si cancellano cartella e righe del database più
   vecchie di X giorni. È semplice Python, nessun rischio.
+  - **Deciso:** X = **365 giorni** di partenza, modificabile.
+- **Foto vecchie rimpicciolite (deciso):**
+  - un anno di foto a qualità piena sarebbe ~2-3 GB;
+  - dopo 30 giorni ogni foto viene ricompressa più piccola (~1280 px, qualità
+    JPEG ~75), e così l'anno intero sta in ~0,5-1 GB;
+  - la foto rimpicciolita **resta nell'archivio**: si vede, si rimanda su
+    WhatsApp e si può salvare altrove (Drive, email…) con la condivisione
+    normale;
+  - si fa in sottofondo, poche foto alla volta.
 
 ### 4. Targa con OpenCV, senza IA — 🟡 con limiti
 
@@ -128,8 +138,8 @@ scrivo.
   2. **Trova i rettangoli** con le proporzioni della targa italiana:
      - **posteriore 520×110 mm** (rapporto ~4,7);
      - **anteriore 360×110 mm** (rapporto ~3,3);
-     - **posteriore su due righe 297×214 mm**, possibile su alcuni furgoni
-       (da gestire dopo, se serve).
+     - posteriore su due righe 297×214 mm: **non serve**, i vostri furgoni
+       hanno tutti la targa su una riga.
      - Fonte: DPR 495/1992 art. 258,
        https://wiki.dirittopratico.it/Art._258_DPR_495-1992
   3. Raddrizza la targa (prospettiva), toglie le bande blu ai lati e separa i
@@ -159,9 +169,18 @@ scrivo.
     - wzh191920 (SVM).
 - **Il limite vero sono i modelli dei caratteri.** Il nome ufficiale del font
   delle targhe italiane **non l'ho trovato** (il regolamento lo definisce con
-  figure che non sono riuscito a consultare). Proposta: costruire i modelli
-  dalle **foto vere** delle targhe dei furgoni, come fa GatePlateReader. Per
-  questo servono alcune foto tue (vedi le prove e le domande).
+  figure che non sono riuscito a consultare).
+- **Senza mandarmi foto dei furgoni (deciso).** Le foto vere restano sul tuo
+  telefono. I modelli si costruiscono così:
+  1. una prima serie da **immagini di targhe italiane generate al computer**
+     (per esempio con foolmarks/license_plate_generator, che disegna targhe in
+     stile italiano) e da foto di targhe di pubblico dominio;
+  2. sul telefono l'app **migliora i modelli da sola** con le targhe che
+     confermi: ogni carattere di una targa confermata diventa un esempio in
+     più. È solo una media di immagini, non intelligenza artificiale, e resta
+     tutto sul telefono.
+  - La prova sulle foto vere la fai tu, con l'APK di prova (prova 3): lo
+    schermo mostra solo cosa ha letto, e niente esce dal telefono.
 - **Quanto ci si può aspettare, onestamente:**
   - con targa dritta, pulita e alla luce del giorno: buono;
   - di sera, con fango, riflessi o foto d'angolo: spesso nessuna lettura.
@@ -291,8 +310,8 @@ aggiornamento di WhatsApp lo rompe.
     tutti quelli usati oggi), di **~55 MB**, più piccolo di adesso;
   - `--split-per-abi`: un APK per tipo, ognuno ~55 MB. Però i colleghi
     dovrebbero scegliere quello giusto, quindi lo sconsiglio.
-- Proposta: passare ad arm64 solo quando arriva la targa automatica (fase 3),
-  dopo aver chiesto ai colleghi che telefono hanno.
+- **Deciso:** APK solo arm64 quando arriva la targa automatica (fase 3): i
+  telefoni dei colleghi sono tutti recenti.
 
 **Privacy delle foto**
 
@@ -300,7 +319,13 @@ aggiornamento di WhatsApp lo rompe.
   backup.
 - Escono dal telefono solo quando premi invia su WhatsApp.
 - Si cancellano da sole dopo X giorni.
-- Al logout le proponiamo cancellate, come lo storico (vedi domanda 2).
+- **Al logout restano, legate all'account (deciso).** Le foto restano sul
+  telefono fino alla scadenza, ma l'app le mostra solo a chi rientra con lo
+  **stesso account**. Le cartelle sono già divise per account e le tabelle
+  delle foto si escludono dalla pulizia del logout.
+  - Limite onesto: il file sul telefono non è cifrato, come oggi lo storico.
+    Un altro account nell'app non lo vede, ma non è una cassaforte.
+  - La cifratura è già nella lista per la 1.5.
 - Le foto possono riprendere persone o altre targhe: è una cosa che riguarda
   le regole aziendali sulle foto del furgone, non l'app.
 
@@ -334,9 +359,11 @@ menu):
 
 - Il furgone è visto dall'alto. I punti fatti diventano verdi con ✓, quello
   da fare lampeggia viola.
-- Si gira intorno al furgone in senso orario: 1 fronte, 2 angolo anteriore
-  destro, 3 lato destro, 4 angolo posteriore destro, 5 retro, 6 angolo
-  posteriore sinistro, 7 lato sinistro, 8 angolo anteriore sinistro.
+- **Nessun ordine obbligatorio (deciso).** La sagoma propone come
+  "prossima" il punto libero successivo nel verso che usi di solito: per te
+  **antiorario**, impostabile. Puoi però toccare qualsiasi punto e scattare
+  quello. Ogni foto si salva con il nome del punto, quindi l'ordine di scatto
+  non conta.
 - Toccando un punto della sagoma si rifà quella foto. Dopo ogni scatto
   compare per un attimo una miniatura con "Rifai".
 - ✅ si attiva quando le foto sono 8. Tenendolo premuto si manda comunque
@@ -453,7 +480,8 @@ CREATE TABLE photo_sets (
   plate_votes  INTEGER DEFAULT 0,      -- in quante foto è uscita uguale
   folder       TEXT NOT NULL,          -- percorso relativo
   sent_at      TEXT,                   -- quando è stato premuto "Invia"
-  sent_via     TEXT                    -- 'diretto' | 'condivisione'
+  sent_via     TEXT,                   -- 'diretto' | 'condivisione'
+  shrunk_at    TEXT                    -- quando le foto sono state rimpicciolite
 );
 
 -- Le singole foto
@@ -469,7 +497,8 @@ CREATE TABLE photos (
 
 **Preferenze** (per account, come le cifre della stima):
 `office_whatsapp`, `caption_template` (es. `Foto furgone targa {targa}`),
-`photo_retention_days` (es. 30), `direct_share_enabled`.
+`photo_retention_days` (365), `photo_shrink_after_days` (30),
+`shoot_direction` (`antiorario`), `direct_share_enabled`.
 
 Nota: `sent_at` vuol dire "aperto WhatsApp", non "messaggio consegnato".
 L'app non può sapere se hai premuto invia dentro WhatsApp.
@@ -487,14 +516,16 @@ L'app non può sapere se hai premuto invia dentro WhatsApp.
   foto alla chat X" via pyjnius e "jid", più il ripiego `ft.Share`. Verifica
   che arrivi alla chat giusta, con 8 foto, e se la didascalia passa.
 - **Prova 3:** OpenCV + numpy nell'APK: verifica che si carichi (#4850), il
-  peso reale e i tempi su 8 foto. In parallelo, sul computer, lo script della
-  targa provato su foto vere dei furgoni.
+  peso reale e i tempi su 8 foto. Lo script della targa si prepara sul
+  computer con targhe generate e foto di pubblico dominio; la prova sulle
+  foto vere la fai tu con l'APK di prova, e niente esce dal telefono.
 - La build delle prove 1-3 si fa con un workflow GitHub separato (o un branch
   di prova) che non tocca le release. Gli APK di prova li installi tu.
 
 **Fase 1 — "Foto furgone" base (senza OpenCV, APK di peso uguale)**
 
-- Fotocamera, sagoma, 8 foto, archivio, cancellazione dopo X giorni.
+- Fotocamera, sagoma, 8 foto, archivio, cancellazione dopo X giorni,
+  foto vecchie rimpicciolite, foto legate all'account.
 - Targa **scelta dall'elenco o scritta a mano**, elenco targhe, Impostazioni
   (numero, didascalia, giorni, collega chat, credenziali).
 - Invio con la **condivisione normale** (livello B).
@@ -507,11 +538,10 @@ L'app non può sapere se hai premuto invia dentro WhatsApp.
 **Fase 3 — targa automatica** (se la prova 3 va bene)
 
 - Script OpenCV, voto "2 foto su 8", conferma delle targhe nuove.
-- Probabile passaggio dell'APK al solo arm64.
+- APK solo arm64 (~55 MB invece di ~140).
 
 **Fase 4 — rifiniture**
 
-- Doppia riga per targhe posteriori quadrate, se servono.
 - Statistiche "foto mandate questo mese", se utili.
 
 Ogni fase segue le regole solite: spec breve, il tuo ok, codice e test, rc
@@ -519,28 +549,20 @@ provata sul telefono, poi release.
 
 ---
 
-## F. Domande per te
+## F. Decisioni prese (14/12/2026)
 
-1. **Giorni di conservazione:** che valore di partenza? Propongo 30.
-2. **Logout:** le foto vanno cancellate come lo storico? Propongo di sì.
-3. **WhatsApp normale o Business?** E il numero dell'ufficio è una persona o
-   un gruppo? Il "jid" con i gruppi funziona diversamente (`@g.us`), e la
-   richiesta parla di chat singola.
-4. **Ordine e nomi delle 8 foto:** va bene il giro in senso orario dal fronte?
-   L'ufficio vuole un ordine preciso?
-5. **Data e ora stampate sulla foto** (in un angolo): servono all'ufficio?
-   WhatsApp toglie i dati nascosti della foto (EXIF), quindi l'ora si vede
-   solo se è stampata.
-6. **Più furgoni nello stesso giorno** (cambio furgone a metà turno): basta
-   fare un altro giro di foto?
-7. **Targhe dei furgoni:** hanno tutti la targa anteriore e quella
-   posteriore su una riga? Ce ne sono con la posteriore quadrata su due
-   righe?
-8. **Per la prova 3:** puoi darmi 10-20 foto vere di targhe dei furgoni
-   (davanti e dietro, giorno e sera)? Restano solo nella cartella `/spike`,
-   fuori dal repository, e le cancello alla fine. Servono anche a costruire i
-   modelli dei caratteri.
-9. **Telefoni dei colleghi:** sai se qualcuno ha un telefono molto vecchio (a
-   32 bit)? Serve per decidere il passaggio al solo arm64.
-10. **Schermata principale:** confermi che intendi il **diario** (il portale)?
-    Oppure lo swipe ti basta dalla dashboard Mese/Stima?
+| Domanda | Decisione |
+|---|---|
+| Giorni di conservazione | **365**, modificabile; dopo **30 giorni** le foto si rimpiccioliscono ma restano visibili e rimandabili |
+| Logout | Le foto **restano, legate all'account**: si vedono solo rientrando con lo stesso account |
+| WhatsApp | **Normale**, chat **singola** (pacchetto `com.whatsapp`) |
+| Ordine delle foto | **Libero**; la "prossima" segue il tuo verso abituale (**antiorario**) |
+| Data e ora stampate | **No** |
+| Più furgoni al giorno | **Mai**: un furgone al giorno |
+| Targhe | **Tutte su una riga**: niente targa quadrata |
+| Swipe | **Diario** (striscia sul bordo destro) **+ tasto** 📷 nel menu |
+| Foto per la prova targa | **Nessuna foto a me**: modelli da targhe generate e di pubblico dominio; prova sulle foto vere solo sul tuo telefono |
+| Telefoni dei colleghi | **Tutti recenti**: APK solo arm64 dalla fase 3 |
+
+**Ancora da decidere:** se fare prima le prove 1-3 in `/spike` (fase 0)
+oppure partire direttamente con la fase 1, che non ha parti rischiose.
